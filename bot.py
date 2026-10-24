@@ -699,7 +699,7 @@ def build_features_list():
         "🆔 Aadhar": "🪪 Aadhaar Info",
         "💳 PAN Lookup": "💳 PAN Card Info",
         "🚗 Vehicle Lookup": "🚗 Vehicle Info",
-        "Advanced Osint Search": "🔍 Advanced OSINT Search",
+        "🔍🌍Leak Data Search": "🔍🌍Leak Data Search",
         "💳 UPI Lookup": "⚡ UPI Info",
         "🕵️ Telegram ID Lookup": "🐙 Telegram OSINT",
         "🌍 IP Lookup": "🌍 IP Info",
