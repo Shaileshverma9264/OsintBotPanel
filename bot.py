@@ -16,7 +16,7 @@ logger = logging.getLogger("LeakDetector")
 
 # ==================== CONFIG ====================
 BOT_TOKEN = os.getenv("TELEBOT_TOKEN", "8790444916:AAGY-hShJbwabbzo1GQhL66iEKP8HYXQ6Dk")
-DEVELOPER_NAME = "@skyler"
+DEVELOPER_NAME = "@Skyler7565"
 RAW_ADMIN = os.getenv("ADMIN_IDS", "1134471909")
 ADMIN_IDS = [int(x.strip()) for x in RAW_ADMIN.split(",") if x.strip().isdigit()]
 RESTRICTED_IDS = []
@@ -283,13 +283,10 @@ def load_config():
     cfg = load_json(CONFIG_FILE, {})
     defaults = {
         "owner_username": "Skyler7565",
-        "owner_display": "𝔻𝕒̼𝕣̼𝕜̼ℙ̼𝕝̼𝕦̼𝕤̼𝕖̼𝟜̼𝟜̼𝟜̼☠",
-        "owner2_username": "Skyler7565",
-        "owner2_display": "█▬█ █ ▀█▀-ADMIN",
-        "owner2_id": 8761086213,
+        "owner_display": "@Skyler7565",
         "default_credits": 5,
         "referral_credits": 3,
-        "powered_by": "✨ *Powered by {owner}*",
+        "powered_by": "✨ *Powered by @{owner}*",
         "powered_by_enabled": True,
     }
     for k, v in defaults.items():
@@ -303,9 +300,7 @@ def load_prefix_modes():
 def save_prefix_modes(d): save_json(PREFIX_MODES_FILE, d)
 
 def get_owner_username(): return load_config().get("owner_username", "Skyler7565")
-def get_owner_display(): return load_config().get("owner_display", "𝔻𝕒̼𝕣̼𝕜̼ℙ̼𝕝̼𝕦̼𝕤̼𝕖̼𝟜̼𝟜̼𝟜̼☠")
-def get_owner2_username(): return load_config().get("owner2_username", "Skyler7565")
-def get_owner2_display(): return load_config().get("owner2_display", "█▬█ █ ▀█▀-ADMIN")
+def get_owner_display(): return load_config().get("owner_display", "@Skyler7565")
 def get_default_credits(): return int(load_config().get("default_credits", 5))
 def get_referral_credits(): return int(load_config().get("referral_credits", 3))
 
@@ -313,8 +308,8 @@ def powered_by_text(prefix="\n\n"):
     cfg = load_config()
     if not cfg.get("powered_by_enabled", True):
         return ""
-    txt = cfg.get("powered_by", "✨ *Powered by {owner}*")
-    txt = txt.replace("{owner}", get_owner_username()).replace("{display}", get_owner_display())
+    txt = cfg.get("powered_by", "✨ *Powered by @{owner}*")
+    txt = txt.replace("{owner}", get_owner_username().lstrip("@")).replace("{display}", get_owner_display())
     if not txt.strip(): return ""
     return prefix + txt
 
@@ -322,8 +317,8 @@ def powered_by_html(prefix="\n"):
     cfg = load_config()
     if not cfg.get("powered_by_enabled", True):
         return ""
-    txt = cfg.get("powered_by", "✨ *Powered by {owner}*")
-    txt = txt.replace("{owner}", get_owner_username()).replace("{display}", get_owner_display())
+    txt = cfg.get("powered_by", "✨ *Powered by @{owner}*")
+    txt = txt.replace("{owner}", get_owner_username().lstrip("@")).replace("{display}", get_owner_display())
     if not txt.strip(): return ""
     safe = html.escape(txt)
     safe = re.sub(r'\*([^*]+)\*', r'<i>\1</i>', safe)
@@ -1350,12 +1345,11 @@ def get_bot_management_menu():
          InlineKeyboardButton("🔒 Revoke DM", callback_data="admin_revoke_dm")],
         [InlineKeyboardButton("📋 DM List", callback_data="admin_dm_list"),
          InlineKeyboardButton(f"🔧 Maint: {mt_s}", callback_data="admin_toggle_maintenance")],
-        [InlineKeyboardButton(f"👑 Owner 1", callback_data="admin_set_owner_username"),
-         InlineKeyboardButton(f"👑 Owner 2", callback_data="admin_set_owner2_username")],
-        [InlineKeyboardButton("👋 Welcome Msg", callback_data="admin_set_welcome"),
-         InlineKeyboardButton("💾 Backup Zip", callback_data="admin_backup")],
-        [InlineKeyboardButton("🗑️ Clear Logs", callback_data="admin_clear_logs"),
-         InlineKeyboardButton("❌ Close Panel", callback_data="admin_close")],
+        [InlineKeyboardButton("👑 Owner Settings", callback_data="admin_set_owner_username"),
+         InlineKeyboardButton("👋 Welcome Msg", callback_data="admin_set_welcome")],
+        [InlineKeyboardButton("💾 Backup Zip", callback_data="admin_backup"),
+         InlineKeyboardButton("🗑️ Clear Logs", callback_data="admin_clear_logs")],
+        [InlineKeyboardButton("❌ Close Panel", callback_data="admin_close")],
     ]
     return InlineKeyboardMarkup(kb)
 
@@ -1374,7 +1368,7 @@ def get_admin_panel_header():
         f"👥 Users: `{users}`  •  ✅ Approved: `{approved}`  •  ⭐ Pending: `{pending}`\n"
         f"💳 Credits: `{tc}`  •  🌍 Global: `{gm_s}`\n"
         f"📩 DM: `{dm_s}`  •  🔧 Maint: `{mt_s}`\n"
-        f"👑 @{cfg.get('owner_username', 'owner')}  •  @{cfg.get('owner2_username', 'admin')}\n"
+        f"👑 Owner: @{cfg.get('owner_username', 'Skyler7565').lstrip('@')}\n"
         "━━━━━━━━━━━━━━━━━━━━"
     )
 
@@ -1771,10 +1765,8 @@ def apply_json_add(data, button):
 # ==================== APPROVAL REQUIRED ====================
 async def show_approval_required(update):
     cfg = load_config()
-    owner1_uname = cfg.get("owner_username", "Skyler7565")
-    owner1_disp = cfg.get("owner_display", "Owner 1")
-    owner2_uname = cfg.get("owner2_username", "Skyler7565")
-    owner2_disp = cfg.get("owner2_display", "█▬█ █ ▀█▀-ADMIN")
+    owner_uname = cfg.get("owner_username", "Skyler7565").lstrip("@")
+    owner_disp = cfg.get("owner_display", f"@{owner_uname}")
     pay = load_payment()
     pay_block = build_payment_message()
 
@@ -1788,15 +1780,14 @@ async def show_approval_required(update):
            "• 💳 Choose a premium plan below\n"
            "• 💰 Complete payment & click **I Have Paid**\n"
            "• 👤 Contact owner for manual approval\n\n"
-           "━━━ 👑 **OWNERS** 👑 ━━━\n"
-           f"👤 **Owner 1:** [{owner1_disp}](https://t.me/{owner1_uname})\n"
-           f"👤 **Owner 2:** [{owner2_disp}](https://t.me/{owner2_uname})\n"
+           "━━━ 👑 **OWNER** 👑 ━━━\n"
+           f"👤 **Owner:** [{owner_disp}](https://t.me/{owner_uname})\n"
            "━━━━━━━━━━━━━━━━━━━━━━")
 
     if pay_block:
         msg += "\n\n" + pay_block + "\n\n📸 *After payment, click below:*"
     else:
-        msg += "\n\n💡 *Contact owners for payment details.*"
+        msg += "\n\n💡 *Contact owner for payment details.*"
 
     payment_active = pay.get("enabled") and (pay.get("methods") or pay.get("premium_plans") or pay.get("qr_image_file_id"))
     kb_rows = []
@@ -1804,8 +1795,7 @@ async def show_approval_required(update):
     if payment_active:
         kb_rows.append([InlineKeyboardButton("✅ I Have Paid – Request Access", callback_data="ipaid_request")])
     kb_rows.append([
-        InlineKeyboardButton(f"💬 {owner1_disp[:15]}", url=f"https://t.me/{owner1_uname}"),
-        InlineKeyboardButton(f"💬 {owner2_disp[:15]}", url=f"https://t.me/{owner2_uname}")
+        InlineKeyboardButton(f"💬 Contact {owner_disp[:20]}", url=f"https://t.me/{owner_uname}")
     ])
     kb = InlineKeyboardMarkup(kb_rows)
 
@@ -2461,11 +2451,9 @@ async def ipaid_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     add_premium_pending(uid, user.username, user.full_name)
 
     cfg = load_config()
-    owner1_uname = cfg.get("owner_username", "Skyler7565")
-    owner2_uname = cfg.get("owner2_username", "Skyler7565")
+    owner_uname = cfg.get("owner_username", "Skyler7565").lstrip("@")
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("💬 Contact Owner 1", url=f"https://t.me/{owner1_uname}")],
-        [InlineKeyboardButton("💬 Contact Owner 2", url=f"https://t.me/{owner2_uname}")],
+        [InlineKeyboardButton(f"💬 Contact Owner (@{owner_uname})", url=f"https://t.me/{owner_uname}")],
         [InlineKeyboardButton("👤 My Profile", callback_data="my_profile_user")]
     ])
     await q.edit_message_text(
@@ -2640,7 +2628,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "admin_edit_poweredby":
         cfg = load_config()
         context.user_data["admin_action"] = "edit_poweredby"
-        cur = cfg.get("powered_by", "✨ *Powered by {owner}*")
+        cur = cfg.get("powered_by", "✨ *Powered by @{owner}*")
         await q.edit_message_text(
             "✏️ *EDIT POWERED-BY TEXT*\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -3091,10 +3079,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(f"🔧 Maintenance: **{'🛠️ ON' if mt['enabled'] else '✅ OFF'}**", parse_mode="Markdown", reply_markup=get_cached_menu())
     elif data == "admin_set_owner_username":
         cfg = load_config(); context.user_data["admin_action"] = "set_owner_username"
-        await q.edit_message_text(f"👤 **SET OWNER 1 USERNAME**\n\nCurrent: `@{cfg.get('owner_username','Skyler7565')}`\n\nSend new username without @:", parse_mode="Markdown", reply_markup=get_back_keyboard())
-    elif data == "admin_set_owner2_username":
-        cfg = load_config(); context.user_data["admin_action"] = "set_owner2_username"
-        await q.edit_message_text(f"👤 **SET OWNER 2 USERNAME**\n\nCurrent: `@{cfg.get('owner2_username','Skyler7565')}`\n\nSend new username without @:", parse_mode="Markdown", reply_markup=get_back_keyboard())
+        await q.edit_message_text(f"👤 **SET OWNER USERNAME**\n\nCurrent: `@{cfg.get('owner_username','Skyler7565').lstrip('@')}`\n\nSend new username without @:", parse_mode="Markdown", reply_markup=get_back_keyboard())
     elif data == "admin_set_welcome":
         w = load_welcome(); context.user_data["admin_action"] = "set_welcome"
         await q.edit_message_text(f"👋 **Welcome**\n\nStatus: `{'✅ ON' if w.get('enabled') else '🚫 OFF'}`\nMsg: `{w.get('message','')[:100]}`\n\nSend new (or `off`):", parse_mode="Markdown", reply_markup=get_back_keyboard())
@@ -3862,7 +3847,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("admin_action", None)
             cfg = load_config()
             if text.lower() == "default":
-                cfg["powered_by"] = "✨ *Powered by {owner}*"
+                cfg["powered_by"] = "✨ *Powered by @{owner}*"
             else:
                 cfg["powered_by"] = text
             cfg["powered_by_enabled"] = True
@@ -3873,14 +3858,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("admin_action", None)
             uname = text.strip().lstrip("@")
             if not uname or " " in uname or len(uname) < 4: await reply_message(update, context, "❌ Invalid."); return
-            cfg = load_config(); cfg["owner_username"] = uname; save_config(cfg)
-            await reply_message(update, context, f"✅ **OWNER 1 UPDATED**\n👤 `@{uname}`\n🔗 `https://t.me/{uname}`"); return
-        elif a == "set_owner2_username":
-            context.user_data.pop("admin_action", None)
-            uname = text.strip().lstrip("@")
-            if not uname or " " in uname or len(uname) < 4: await reply_message(update, context, "❌ Invalid."); return
-            cfg = load_config(); cfg["owner2_username"] = uname; save_config(cfg)
-            await reply_message(update, context, f"✅ **OWNER 2 UPDATED**\n👤 `@{uname}`\n🔗 `https://t.me/{uname}`"); return
+            cfg = load_config()
+            cfg["owner_username"] = uname
+            cfg["owner_display"] = f"@{uname}"
+            save_config(cfg); invalidate_menu_cache()
+            await reply_message(update, context, f"✅ **OWNER UPDATED**\n👤 `@{uname}`\n🔗 `https://t.me/{uname}`"); return
         elif a == "credit_all_amount":
             context.user_data.pop("admin_action", None)
             if not text.isdigit(): await reply_message(update, context, "❌ Send number."); return
@@ -4269,21 +4251,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if text in ("👑 Contact Owner", "👤 Owner"):
         cfg = load_config()
-        o1_d = html.escape(cfg.get('owner_display', 'Owner 1'))
-        o1_u = html.escape(cfg.get('owner_username', 'owner'))
-        o2_d = html.escape(cfg.get('owner2_display', 'Admin'))
-        o2_u = html.escape(cfg.get('owner2_username', 'admin'))
+        o_uname = cfg.get('owner_username', 'Skyler7565').lstrip('@')
+        o_disp = html.escape(cfg.get('owner_display', f'@{o_uname}'))
+        o_u_html = html.escape(o_uname)
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💬 Contact Owner 1", url=f"https://t.me/{cfg.get('owner_username','')}")],
-            [InlineKeyboardButton("💬 Contact Owner 2", url=f"https://t.me/{cfg.get('owner2_username','')}")],
+            [InlineKeyboardButton(f"💬 Message @{o_uname}", url=f"https://t.me/{o_uname}")],
         ])
         await reply_message(update, context,
             f"╭───────────────────────╮\n"
-            f"│ 👑 <b>BOT OWNERS</b>\n"
+            f"│ 👑 <b>BOT OWNER</b>\n"
             f"╰───────────────────────╯\n"
-            f"<blockquote>👤 <b>Owner 1:</b> <a href=\"https://t.me/{o1_u}\">{o1_d}</a>\n"
-            f"🛡️ <b>Owner 2:</b> <a href=\"https://t.me/{o2_u}\">{o2_d}</a></blockquote>\n\n"
-            f"<i>Tap a button below to message directly.</i>",
+            f"<blockquote>👤 <b>Owner:</b> <a href=\"https://t.me/{o_u_html}\">{o_disp}</a></blockquote>\n\n"
+            f"<i>Tap the button below to message directly.</i>",
             reply_markup=kb, parse_mode="HTML")
     elif text in ("ℹ️ Help & Guide", "ℹ️ Bot Help"):
         await reply_message(update, context,
