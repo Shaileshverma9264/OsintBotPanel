@@ -1023,26 +1023,6 @@ def force_join_keyboard():
 
 def build_features_list():
     hidden = load_hidden_buttons()
-    features_map = {
-        "📱 Phone Lookup": "📱 Phone Lookup",
-        "⚡ Hi-Tek Lookup": "⚡ Hi-Tek Lookup",
-        "🔍 Osint Search": "🔍 Osint Search",
-        "📡 Call Tower": "📡 Call Tower",
-        "🆔 Aadhaar Info": "🆔 Aadhaar Info",
-        "💳 PAN Card Info": "💳 PAN Card Info",
-        "🏦 IFSC Lookup": "🏦 IFSC Lookup",
-        "💸 UPI Info": "💸 UPI Info",
-        "🏢 GST Info": "🏢 GST Info",
-        "🧾 PAN to GST": "🧾 PAN to GST",
-        "🚗 Vehicle Info": "🚗 Vehicle Info",
-        "📄 RC to PDF": "📄 RC to PDF / Image",
-        "📸 Instagram Info": "📸 Instagram Info",
-        "✈️ Telegram OSINT": "✈️ Telegram OSINT",
-        "🌍 IP Info": "🌍 IP Info",
-        "👨‍👩‍👧 Family Info": "👨‍👩‍👧 Family Info",
-        "🇵🇰 Pak Number": "🇵🇰 Pak Number Info",
-        "💣 Call/SMS Bomb": "💣 Call/SMS Bomb",
-    }
     legacy_hidden_map = {
         "⚡ Hi-Tek Lookup": "📱 Hi Tek",
         "🔍 Osint Search": "Advanced Osint Search",
@@ -1059,16 +1039,43 @@ def build_features_list():
         "👨‍👩‍👧 Family Info": "👨‍👩‍👧 Family Lookup",
         "🇵🇰 Pak Number": "🇵🇰 Pak Lookup",
     }
-    lines = []
-    for btn, label in features_map.items():
-        if btn in hidden or legacy_hidden_map.get(btn) in hidden:
-            continue
-        lines.append(f"• {label}")
+    def _visible(btn):
+        return btn not in hidden and legacy_hidden_map.get(btn) not in hidden
+
+    featured_map = [
+        ("🔍 Osint Search", "🔍 Osint Search"),
+        ("💣 Call/SMS Bomb", "💣 Call/SMS Bomb"),
+    ]
+    standard_map = [
+        ("📱 Phone Lookup", "📱 Phone Lookup"),
+        ("⚡ Hi-Tek Lookup", "⚡ Hi-Tek Lookup"),
+        ("🆔 Aadhaar Info", "🆔 Aadhaar Info"),
+        ("💳 PAN Card Info", "💳 PAN Card Info"),
+        ("🏦 IFSC Lookup", "🏦 IFSC Lookup"),
+        ("💸 UPI Info", "💸 UPI Info"),
+        ("🏢 GST Info", "🏢 GST Info"),
+        ("🧾 PAN to GST", "🧾 PAN to GST"),
+        ("🚗 Vehicle Info", "🚗 Vehicle Info"),
+        ("📄 RC to PDF", "📄 RC to PDF / Image"),
+        ("📸 Instagram Info", "📸 Instagram Info"),
+        ("✈️ Telegram OSINT", "✈️ Telegram OSINT"),
+        ("🌍 IP Info", "🌍 IP Info"),
+        ("📡 Call Tower", "📡 Call Tower"),
+        ("👨‍👩‍👧 Family Info", "👨‍👩‍👧 Family Info"),
+        ("🇵🇰 Pak Number", "🇵🇰 Pak Number Info"),
+    ]
+    sections = []
+    feat_lines = [f"• {label}" for btn, label in featured_map if _visible(btn)]
+    if feat_lines:
+        sections.append("⭐ SPECIAL TOOLS\n" + "\n".join(feat_lines))
+    std_lines = [f"• {label}" for btn, label in standard_map if _visible(btn)]
     for n in load_custom_buttons().keys():
-        if n not in hidden: lines.append(f"• ⚙️ {n}")
+        if n not in hidden: std_lines.append(f"• ⚙️ {n}")
     for n in load_link_buttons().keys():
-        if n not in hidden: lines.append(f"• 🔗 {n}")
-    return "\n".join(lines)
+        if n not in hidden: std_lines.append(f"• 🔗 {n}")
+    if std_lines:
+        sections.append("📦 LOOKUP MODULES\n" + "\n".join(std_lines))
+    return "\n\n".join(sections)
 
 def build_payment_message():
     pay = load_payment()
@@ -1124,15 +1131,19 @@ def _build_redeem_menu_view():
 def build_main_buttons(user_id):
     hidden = load_hidden_buttons()
     buttons = [
+        # ── Featured full-width button ──
+        ["🔍 Osint Search"],
+        # ── Balanced 2-column lookup modules (8 rows × 2) ──
         ["📱 Phone Lookup", "⚡ Hi-Tek Lookup"],
-        ["🔍 Osint Search", "📡 Call Tower"],
         ["🆔 Aadhaar Info", "💳 PAN Card Info"],
         ["🏦 IFSC Lookup", "💸 UPI Info"],
         ["🏢 GST Info", "🧾 PAN to GST"],
         ["🚗 Vehicle Info", "📄 RC to PDF"],
         ["📸 Instagram Info", "✈️ Telegram OSINT"],
-        ["🌍 IP Info", "👨‍👩‍👧 Family Info"],
-        ["🇵🇰 Pak Number", "💣 Call/SMS Bomb"],
+        ["🌍 IP Info", "📡 Call Tower"],
+        ["👨‍👩‍👧 Family Info", "🇵🇰 Pak Number"],
+        # ── Dedicated full-width action button ──
+        ["💣 Call/SMS Bomb"],
     ]
     names = list(load_custom_buttons().keys())
     for i in range(0, len(names), 2):
