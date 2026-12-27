@@ -1,4 +1,5 @@
-import io, re, zipfile, threading, json, os, time, logging, aiohttp, asyncio, random, string
+import io, re, html, zipfile, threading, json, os, time, logging, aiohttp, asyncio, random, string
+from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 try:
     from zoneinfo import ZoneInfo
@@ -21,12 +22,12 @@ ADMIN_IDS = [int(x.strip()) for x in RAW_ADMIN.split(",") if x.strip().isdigit()
 RESTRICTED_IDS = []
 
 DEFAULT_APIS = {
-    "phone": "https://api.sarkariallupdates.com/api?=num_to_info&key=key_f9f441d2400cd0d9&num=",
-    "hi_tek": "https://api.sarkariallupdates.com/api?=num_to_info&key=key_f9f441d2400cd0d9&num=",
+    "phone": "https://api.darknetwork.site/index.php?api=api_589a37&key=key_dee960cd573af10b5fd45f3025590874&q=",
+    "hi_tek": "https://api.darknetwork.site/index.php?api=api_589a37&key=key_dee960cd573af10b5fd45f3025590874&q=",
     "pan": "https://api.sarkariallupdates.com/api?=pan2dob_name&key=30day&pan2dob_name=",
     "vehicle": "https://api.sarkariallupdates.com/api?=vehicle_full&key=30day&xr=",
-    "vehicle2": "https://deeposint.felixrdx.xyz/api/developer/Cyb3rB4nn3r/?key=58c49cb2dbbf8dc53009705ecd7c4132&query=",
-    "upi": "https://shuruuuuu-upi-basic-api-shuru-33.vercel.app/search?q=",
+    "vehicle2": "https://api.darknetwork.site/index.php?api=api_22de77&key=key_dc18177785954410ee23f5b677e31181&q=",
+    "upi": "https://api.darknetwork.site/index.php?api=api_009cb0&key=key_e610af2e4f885d148740c542de1b00b9&q=",
     "pak": "https://abhigyan-comeback-pak-number-info-a.vercel.app/info?num=",
     "ip": "http://ip-api.com/json/",
     "family": "https://dark-info.site/familyinfo/api.php?key=JSON-4325&num=",
@@ -41,7 +42,8 @@ DEFAULT_APIS = {
 }
 
 DEFAULT_PREFIX_MODES = {
-    "phone": "without_91", "hi_tek": "without_91", "tower": "with_91",
+    "phone": "without_91", "hi_tek": "without_91", "vehicle2": "with_91",
+    "upi": "without_91", "tower": "with_91",
     "pak": "as_is", "aadhar": "as_is", "tg": "as_is", "family": "as_is",
 }
 
@@ -201,6 +203,17 @@ def powered_by_text(prefix="\n\n"):
     if not txt.strip(): return ""
     return prefix + txt
 
+def powered_by_html(prefix="\n"):
+    cfg = load_config()
+    if not cfg.get("powered_by_enabled", True):
+        return ""
+    txt = cfg.get("powered_by", "✨ *Powered by {owner}*")
+    txt = txt.replace("{owner}", get_owner_username()).replace("{display}", get_owner_display())
+    if not txt.strip(): return ""
+    safe = html.escape(txt)
+    safe = re.sub(r'\*([^*]+)\*', r'<i>\1</i>', safe)
+    return prefix + safe
+
 def generate_redeem_code(length=10):
     while True:
         code = "".join(random.choices(string.ascii_uppercase + string.digits, k=length))
@@ -229,7 +242,13 @@ def apply_global_credit_to_new_user(user_id):
     uid = str(user_id); data = load_data(); grant = get_global_credit_grant()
     if grant <= 0: return 0
     if data.get(uid, {}).get("global_credit_applied"): return 0
-    if uid not in data: data[uid] = {"name": "Unknown", "bomb_credits": 0, "username": None}
+    if uid not in data:
+        default_credits = get_default_credits()
+        data[uid] = {"name": "Unknown", "bomb_credits": default_credits, "username": None, "signup_credits_given": True, "signup_at": now_ist().isoformat()}
+    elif not data[uid].get("signup_credits_given"):
+        data[uid]["bomb_credits"] = data[uid].get("bomb_credits", 0) + get_default_credits()
+        data[uid]["signup_credits_given"] = True
+        data[uid].setdefault("signup_at", now_ist().isoformat())
     data[uid]["bomb_credits"] = data[uid].get("bomb_credits", 0) + grant
     data[uid]["global_credit_applied"] = True
     save_data(data); return grant
@@ -334,13 +353,44 @@ async def async_fetch(url, headers=None, timeout=15):
     except Exception as e: logger.debug(f"fetch: {e}"); return FetchResponse(0, "")
 
 def _has_real_data(d):
+    if isinstance(d, list):
+        return any(_has_real_data(item) if isinstance(item, (dict, list)) else bool(str(item).strip()) for item in d if item is not None)
     if not isinstance(d, dict) or not d: return False
-    if d.get("status") in ("error", "fail", "failed", False) and not d.get("data"): return False
-    meta_keys = {'status','success','message','error','error_code','req_left','req_total','credit','credits','developer','note','notes','api','apikey','cached','cache','count','status_code','response_time_seconds','response_time','response_time_ms','usage_tracked','from_cache','cached_at','no_results'}
+    if d.get("no_results") is True: return False
+    if d.get("status") in ("error", "fail", "failed", False) and not (d.get("data") or d.get("result") or d.get("results") or d.get("records")):
+        return False
+    if d.get("success") is False and not (d.get("data") or d.get("result") or d.get("results") or d.get("records")):
+        return False
+    meta_keys = {
+        'status','success','message','msg','error','error_code','req_left','req_total',
+        'credit','credits','developer','note','notes','api','apikey','cached','cache',
+        'count','total','status_code','response_time_seconds','response_time',
+        'response_time_ms','usage_tracked','from_cache','cached_at','no_results',
+        'source','powered_by','owner','author','code','http_code','timestamp'
+    }
     for k, v in d.items():
-        if k.lower() in meta_keys or 'powered by' in k.lower(): continue
-        if v in (None, '', [], {}, 0): continue
-        if isinstance(v, str) and len(v.strip()) < 2: continue
+        kl = str(k).lower().strip()
+        if kl in meta_keys or 'powered by' in kl or 'api_key' in kl or 'apikey' in kl: continue
+        if v in (None, '', [], {}, False): continue
+        if isinstance(v, (int, float)) and v == 0: continue
+        if kl == "raw_response" and isinstance(v, str):
+            sv = v.strip()
+            if len(sv) < 2: continue
+            sl = sv.lower()
+            if sl.startswith(("<!doctype html", "<html", "<?xml")): continue
+            if sl in ("null", "none", "[]", "{}", "not found", "no data", "no data found", "error"): continue
+            return True
+        if isinstance(v, str):
+            sv = v.strip()
+            if len(sv) < 1: continue
+            if sv.lower() in ("no data", "no data found", "no results found", "not found", "null", "none", "n/a"): continue
+            return True
+        if isinstance(v, dict):
+            if _has_real_data(v): return True
+            continue
+        if isinstance(v, list):
+            if _has_real_data(v): return True
+            continue
         return True
     return False
 
@@ -529,43 +579,144 @@ def remove_json_add(b, k):
     return False
 
 DEFAULT_PROMPTS = {
-    "phone": "📱 **PHONE INTELLIGENCE MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** Mobile number\n📝 **Examples:** `9826XXXXXX` or `919826XXXXXX`\n⚙️ `91` prefix auto-handled\n✍️ *Send now...*",
-    "hi_tek": "📱 **HI TEK INTELLIGENCE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** 10-digit mobile number\n📝 **Example:** `9826XXXXXX`\n⚙️ Only 10 digits (no 91)\n✍️ *Send now...*",
-    "aadhar": "🆔 **AADHAR MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** 12-digit Aadhar\n📝 **Example:** `123456789012`",
-    "pan": "💳 **PAN CARD MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** 10-char PAN\n📝 **Example:** `ABCDE1234F`",
-    "vehicle": "🚗 **VEHICLE RC MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** RC number\n📝 **Example:** `HR26BT2009`",
-    "vehicle2": "🔍 **ADVANCED OSINT SEARCH**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** Phone, Email, Username, or Query\n📝 **Example:** `919506850759`\n✍️ *Send now...*",
-    "upi": "💳 **UPI MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** VPA\n📝 **Example:** `user@upi`",
-    "tg": "🕵️ **TELEGRAM OSINT**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** Numeric ID or Username\n📝 **Examples:** `5227406810` or `@username`",
-    "ip": "🌍 **IP GEOLOCATION**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** IP or domain\n📝 **Example:** `8.8.8.8`",
-    "pak": "🇵🇰 **PAKISTAN NUMBER**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** Pak number\n📝 **Example:** `03359736848`",
-    "family": "👨‍👩‍👧 **FAMILY MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** Numeric Family ID\n📝 **Example:** `657559107999`",
-    "instagram": "📸 **INSTAGRAM MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** Username (no @)\n📝 **Example:** `katrinakaif`",
-    "gst": "🏢 **GST MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** GSTIN\n📝 **Example:** `09AAYFK4129N1ZF`",
-    "pan_to_gst": "📄 **PAN → GST**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** 10-char PAN\n📝 **Example:** `AAYFK4129N`",
-    "ifsc": "🏦 **IFSC MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** 11-char IFSC\n📝 **Example:** `SBIN0001234`",
-    "tower": "📡 **CALL TOWER MODULE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** Mobile number\n📝 **Examples:** `9826XXXXXX` or `919826XXXXXX`\n⚙️ `91` prefix auto-handled\n✍️ *Send now...*",
-    "rc_pdf": "📄 **RC TO PDF / IMAGE**\n━━━━━━━━━━━━━━━━━━━━━━\n🎯 **Input:** RC number (no spaces)\n📝 **Example:** `MH12DE1433`\n📥 PDF/Image via secure download buttons\n✍️ *Send now...*",
+    "phone": (
+        "📱 *PHONE LOOKUP*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Mobile number (10 digits or with 91)\n"
+        "📝 *Examples:* `6264521406` or `916264521406`\n"
+        "⚙️ Prefix `91` is auto-handled\n\n"
+        "✍️ _Send the number now (or type /cancel):_"
+    ),
+    "hi_tek": (
+        "⚡ *HI-TEK LOOKUP*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Mobile number (10 digits or with 91)\n"
+        "📝 *Examples:* `6264521406` or `916264521406`\n"
+        "⚙️ Prefix `91` is auto-handled\n\n"
+        "✍️ _Send the number now (or type /cancel):_"
+    ),
+    "aadhar": (
+        "🆔 *AADHAAR INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* 12-digit Aadhaar number\n"
+        "📝 *Example:* `123456789012`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "pan": (
+        "💳 *PAN CARD INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* 10-character PAN number\n"
+        "📝 *Example:* `ABCDE1234F`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "vehicle": (
+        "🚗 *VEHICLE RC INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Vehicle registration number\n"
+        "📝 *Example:* `HR26BT2009`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "vehicle2": (
+        "🔎 *ADVANCED OSINT SEARCH*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Phone, Email, Username, or Query\n"
+        "📝 *Examples:* `919950076249` • `9950076249` • `user@mail.com`\n"
+        "⚙️ 10-digit numbers auto-checked with `91` prefix\n\n"
+        "✍️ _Send your query now (or type /cancel):_"
+    ),
+    "upi": (
+        "💸 *UPI INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Mobile Number OR UPI ID (VPA)\n"
+        "📝 *Examples:* `6264521406` or `user@upi`\n"
+        "⚙️ Prefix `91` is auto-handled for numbers\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "tg": (
+        "✈️ *TELEGRAM OSINT*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Numeric ID or Username\n"
+        "📝 *Examples:* `5227406810` or `@username`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "ip": (
+        "🌍 *IP INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* IP address or domain\n"
+        "📝 *Example:* `8.8.8.8`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "pak": (
+        "🇵🇰 *PAK NUMBER INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Pakistan mobile number\n"
+        "📝 *Example:* `03359736848`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "family": (
+        "👨‍👩‍👧 *FAMILY INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Numeric Family ID\n"
+        "📝 *Example:* `657559107999`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "instagram": (
+        "📸 *INSTAGRAM INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Username (without @)\n"
+        "📝 *Example:* `katrinakaif`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "gst": (
+        "🏢 *GST INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* 15-character GSTIN\n"
+        "📝 *Example:* `09AAYFK4129N1ZF`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "pan_to_gst": (
+        "🧾 *PAN TO GST*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* 10-character PAN number\n"
+        "📝 *Example:* `AAYFK4129N`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "ifsc": (
+        "🏦 *IFSC LOOKUP*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* 11-character IFSC code\n"
+        "📝 *Example:* `SBIN0001234`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "tower": (
+        "📡 *CALL TOWER LOCATION*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* Mobile number\n"
+        "📝 *Examples:* `9826XXXXXX` or `919826XXXXXX`\n"
+        "⚙️ Prefix `91` is auto-handled\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
+    "rc_pdf": (
+        "📄 *RC TO PDF / IMAGE*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* RC number (without spaces)\n"
+        "📝 *Example:* `MH12DE1433`\n"
+        "📥 Instant PDF/Image download buttons\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
 }
 def get_button_prompt(b): return load_per_button().get("prompts", {}).get(b, DEFAULT_PROMPTS.get(b, "📝 Send the required input:"))
 def set_button_prompt(b, p): d = load_per_button(); d.setdefault("prompts", {})[b] = p; save_per_button(d)
 
 def is_admin(user_id): return user_id in ADMIN_IDS or user_id in load_extra_admins()
 def build_api_url(t, inp):
-    if "{}" in t: return t.replace("{}", inp)
-    if "{input}" in t: return t.replace("{input}", inp)
-    if "{phone}" in t: return t.replace("{phone}", inp)
-    if "{ifsc}" in t: return t.replace("{ifsc}", inp)
-    if "{pan}" in t: return t.replace("{pan}", inp)
-    if "{upi}" in t: return t.replace("{upi}", inp)
-    if "{rc}" in t: return t.replace("{rc}", inp)
-    if "{vehicle}" in t: return t.replace("{vehicle}", inp)
-    if "{query}" in t: return t.replace("{query}", inp)
-    if "{keyword}" in t: return t.replace("{keyword}", inp)
-    if "{gst}" in t: return t.replace("{gst}", inp)
+    enc = quote(str(inp).strip(), safe="@._-:")
+    for ph in ("{}", "{input}", "{phone}", "{ifsc}", "{pan}", "{upi}", "{rc}", "{vehicle}", "{query}", "{q}", "{keyword}", "{gst}"):
+        if ph in t:
+            return t.replace(ph, enc)
     tr = t.rstrip()
-    if tr.endswith(('=', '&', '?/')): return tr + inp
-    if re.search(r'[?&][^=&]+=$', tr): return tr + inp
+    if tr.endswith(('=', '&', '?/')): return tr + enc
+    if re.search(r'[?&][^=&]+=$', tr): return tr + enc
     return t
 
 def track_user(user):
@@ -599,7 +750,7 @@ def remove_credits(user_id, amount=None):
         if amount is None: data[uid]["bomb_credits"] = 0
         else: data[uid]["bomb_credits"] = max(0, data[uid].get("bomb_credits", 0) - amount)
         save_data(data)
-    if amount is None or get_credits(user_id) <= 0:
+    if amount is None:
         a = load_approvals()
         if uid not in a or not a[uid].get("approved"):
             ap = load_approved()
@@ -666,15 +817,53 @@ def get_all_bomb_apis():
     return apis
 
 # ==================== REPLY ====================
+async def safe_reply_html(update, text, reply_markup=None):
+    try:
+        return await update.message.reply_text(text, reply_markup=reply_markup, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception:
+        plain = re.sub(r'<[^>]+>', '', text)
+        plain = html.unescape(plain)
+        return await update.message.reply_text(plain, reply_markup=reply_markup, disable_web_page_preview=True)
+
+async def safe_edit_html(message, text, reply_markup=None):
+    try:
+        return await message.edit_text(text, reply_markup=reply_markup, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception:
+        plain = re.sub(r'<[^>]+>', '', text)
+        plain = html.unescape(plain)
+        return await message.edit_text(plain, reply_markup=reply_markup, disable_web_page_preview=True)
+
 async def reply_message(update, context, text, reply_markup=None, parse_mode="Markdown", include_user_tag=True):
     if include_user_tag:
         user = update.effective_user
-        formatted_text = f"🔍 **LEAK DETECTOR** 🔍\n👤 **Operator:** [{user.first_name}](tg://user?id={user.id})\n━━━━━━━━━━━━━━━━━━━━━━\n\n{text}"
-    else: formatted_text = text
-    return await update.message.reply_text(formatted_text, reply_markup=reply_markup, parse_mode=parse_mode, disable_web_page_preview=True)
+        safe_name = html.escape(user.first_name or "Operator")
+        if parse_mode == "HTML":
+            formatted_text = (
+                f"🔍 <b>LEAK DETECTOR</b>\n"
+                f"👤 <b>Operator:</b> <a href=\"tg://user?id={user.id}\">{safe_name}</a>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n\n{text}"
+            )
+        else:
+            op_name = (user.first_name or "Operator").replace("_", " ").replace("*", "").replace("`", "").replace("[", "").replace("]", "")
+            formatted_text = f"🔍 *LEAK DETECTOR*\n👤 *Operator:* [{op_name}](tg://user?id={user.id})\n━━━━━━━━━━━━━━━━━━━━\n\n{text}"
+    else:
+        formatted_text = text
+    try:
+        return await update.message.reply_text(formatted_text, reply_markup=reply_markup, parse_mode=parse_mode, disable_web_page_preview=True)
+    except Exception:
+        plain = formatted_text.replace("**", "").replace("*", "").replace("`", "")
+        if parse_mode == "HTML":
+            plain = html.unescape(re.sub(r'<[^>]+>', '', formatted_text))
+        return await update.message.reply_text(plain, reply_markup=reply_markup, disable_web_page_preview=True)
 
 async def send_simple(update, text, parse_mode="Markdown"):
-    return await update.message.reply_text(text, parse_mode=parse_mode, disable_web_page_preview=True)
+    try:
+        return await update.message.reply_text(text, parse_mode=parse_mode, disable_web_page_preview=True)
+    except Exception:
+        plain = text.replace("**", "").replace("*", "").replace("`", "")
+        if parse_mode == "HTML":
+            plain = html.unescape(re.sub(r'<[^>]+>', '', text))
+        return await update.message.reply_text(plain, disable_web_page_preview=True)
 
 async def check_force_join(user_id, context):
     joins = load_force_joins()
@@ -694,28 +883,46 @@ def force_join_keyboard():
 def build_features_list():
     hidden = load_hidden_buttons()
     features_map = {
-        "📱 Phone Lookup": "📱 Number Info",
-        "📱 Hi Tek": "🔎 DeepSearch (Hi Tek)",
-        "🆔 Aadhar": "🪪 Aadhaar Info",
-        "💳 PAN Lookup": "💳 PAN Card Info",
-        "🚗 Vehicle Lookup": "🚗 Vehicle Info",
-        "🔍🌍Leak Data Search": "🔍🌍Leak Data Search",
-        "💳 UPI Lookup": "⚡ UPI Info",
-        "🕵️ Telegram ID Lookup": "🐙 Telegram OSINT",
-        "🌍 IP Lookup": "🌍 IP Info",
-        "🇵🇰 Pak Lookup": "🇵🇰 PK Number Info",
-        "👨‍👩‍👧 Family Lookup": "👥 Family Info",
-        "📸 Instagram Lookup": "📸 Instagram Info",
-        "🏢 GST Lookup": "🏢 GST Info",
-        "📄 PAN to GST": "📄 PAN → GST",
-        "🏦 IFSC Lookup": "🏦 IFSC Info",
-        "📡 Call Tower Lookup": "📡 Tower Location",
-        "📄 RC to PDF": "📄 RC to PDF/Image",
+        "📱 Phone Lookup": "📱 Phone Lookup",
+        "⚡ Hi-Tek Lookup": "⚡ Hi-Tek Lookup",
+        "🔎 Advanced OSINT": "🔎 Advanced OSINT",
+        "📡 Call Tower": "📡 Call Tower",
+        "🆔 Aadhaar Info": "🆔 Aadhaar Info",
+        "💳 PAN Card Info": "💳 PAN Card Info",
+        "🏦 IFSC Lookup": "🏦 IFSC Lookup",
+        "💸 UPI Info": "💸 UPI Info",
+        "🏢 GST Info": "🏢 GST Info",
+        "🧾 PAN to GST": "🧾 PAN to GST",
+        "🚗 Vehicle Info": "🚗 Vehicle Info",
+        "📄 RC to PDF": "📄 RC to PDF / Image",
+        "📸 Instagram Info": "📸 Instagram Info",
+        "✈️ Telegram OSINT": "✈️ Telegram OSINT",
+        "🌍 IP Info": "🌍 IP Info",
+        "👨‍👩‍👧 Family Info": "👨‍👩‍👧 Family Info",
+        "🇵🇰 Pak Number": "🇵🇰 Pak Number Info",
         "💣 Call/SMS Bomb": "💣 Call/SMS Bomb",
+    }
+    legacy_hidden_map = {
+        "⚡ Hi-Tek Lookup": "📱 Hi Tek",
+        "🔎 Advanced OSINT": "Advanced Osint Search",
+        "📡 Call Tower": "📡 Call Tower Lookup",
+        "🆔 Aadhaar Info": "🆔 Aadhar",
+        "💳 PAN Card Info": "💳 PAN Lookup",
+        "💸 UPI Info": "💳 UPI Lookup",
+        "🏢 GST Info": "🏢 GST Lookup",
+        "🧾 PAN to GST": "📄 PAN to GST",
+        "🚗 Vehicle Info": "🚗 Vehicle Lookup",
+        "📸 Instagram Info": "📸 Instagram Lookup",
+        "✈️ Telegram OSINT": "🕵️ Telegram ID Lookup",
+        "🌍 IP Info": "🌍 IP Lookup",
+        "👨‍👩‍👧 Family Info": "👨‍👩‍👧 Family Lookup",
+        "🇵🇰 Pak Number": "🇵🇰 Pak Lookup",
     }
     lines = []
     for btn, label in features_map.items():
-        if btn not in hidden: lines.append(f"• {label}")
+        if btn in hidden or legacy_hidden_map.get(btn) in hidden:
+            continue
+        lines.append(f"• {label}")
     for n in load_custom_buttons().keys():
         if n not in hidden: lines.append(f"• ⚙️ {n}")
     for n in load_link_buttons().keys():
@@ -776,11 +983,15 @@ def _build_redeem_menu_view():
 def build_main_buttons(user_id):
     hidden = load_hidden_buttons()
     buttons = [
-        ["📱 Phone Lookup", "📱 Hi Tek"], ["🆔 Aadhar", "💳 PAN Lookup"],
-        ["🚗 Vehicle Lookup", "Advanced Osint Search"], ["💳 UPI Lookup", "🕵️ Telegram ID Lookup"],
-        ["🌍 IP Lookup", "🇵🇰 Pak Lookup"], ["👨‍👩‍👧 Family Lookup", "📸 Instagram Lookup"],
-        ["🏢 GST Lookup", "📄 PAN to GST"], ["🏦 IFSC Lookup", "📡 Call Tower Lookup"],
-        ["📄 RC to PDF"],
+        ["📱 Phone Lookup", "⚡ Hi-Tek Lookup"],
+        ["🔎 Advanced OSINT", "📡 Call Tower"],
+        ["🆔 Aadhaar Info", "💳 PAN Card Info"],
+        ["🏦 IFSC Lookup", "💸 UPI Info"],
+        ["🏢 GST Info", "🧾 PAN to GST"],
+        ["🚗 Vehicle Info", "📄 RC to PDF"],
+        ["📸 Instagram Info", "✈️ Telegram OSINT"],
+        ["🌍 IP Info", "👨‍👩‍👧 Family Info"],
+        ["🇵🇰 Pak Number", "💣 Call/SMS Bomb"],
     ]
     names = list(load_custom_buttons().keys())
     for i in range(0, len(names), 2):
@@ -792,45 +1003,69 @@ def build_main_buttons(user_id):
         row = [lnames[i]]
         if i+1 < len(lnames): row.append(lnames[i+1])
         buttons.append(row)
-    buttons.append(["💣 Call/SMS Bomb"])
     buttons.append(["🔗 Refer & Earn", "🎟️ Redeem Code"])
-    buttons.append(["👤 Owner", "ℹ️ Bot Help"])
-    buttons.append(["👤 My Account"])
-    if is_admin(user_id): buttons.append(["🛠️ Bot Management"])
+    buttons.append(["👤 My Account", "ℹ️ Help & Guide"])
+    buttons.append(["👑 Contact Owner"])
+    if is_admin(user_id):
+        buttons.append(["🛠️ Admin Panel"])
     return [[b for b in row if b not in hidden] for row in buttons if [b for b in row if b not in hidden]]
 
-def get_user_keyboard(user_id): return ReplyKeyboardMarkup(build_main_buttons(user_id), resize_keyboard=True)
+def get_user_keyboard(user_id): return ReplyKeyboardMarkup(build_main_buttons(user_id), resize_keyboard=True, input_field_placeholder="Choose a module...")
 def get_stop_keyboard(): return ReplyKeyboardMarkup([["🛑 Stop Bomb"]], resize_keyboard=True)
 def get_keyboard(user_id): return get_user_keyboard(user_id)
 
 BUTTON_LOOKUP_MAP = {
-    "📱 Phone Lookup": "phone", "📱 Hi Tek": "hi_tek", "🆔 Aadhar": "aadhar",
-    "💳 PAN Lookup": "pan", "🚗 Vehicle Lookup": "vehicle", "Advanced Osint Search": "vehicle2",
-    "💳 UPI Lookup": "upi", "🕵️ Telegram ID Lookup": "tg", "🌍 IP Lookup": "ip",
-    "🇵🇰 Pak Lookup": "pak", "👨‍👩‍👧 Family Lookup": "family", "📸 Instagram Lookup": "instagram",
-    "🏢 GST Lookup": "gst", "📄 PAN to GST": "pan_to_gst", "🏦 IFSC Lookup": "ifsc",
-    "📡 Call Tower Lookup": "tower", "📄 RC to PDF": "rc_pdf",
+    "📱 Phone Lookup": "phone",
+    "⚡ Hi-Tek Lookup": "hi_tek",
+    "🔎 Advanced OSINT": "vehicle2",
+    "📡 Call Tower": "tower",
+    "🆔 Aadhaar Info": "aadhar",
+    "💳 PAN Card Info": "pan",
+    "🏦 IFSC Lookup": "ifsc",
+    "💸 UPI Info": "upi",
+    "🏢 GST Info": "gst",
+    "🧾 PAN to GST": "pan_to_gst",
+    "🚗 Vehicle Info": "vehicle",
+    "📄 RC to PDF": "rc_pdf",
+    "📸 Instagram Info": "instagram",
+    "✈️ Telegram OSINT": "tg",
+    "🌍 IP Info": "ip",
+    "👨‍👩‍👧 Family Info": "family",
+    "🇵🇰 Pak Number": "pak",
 }
 BUTTON_LOOKUP_ALIASES = {
+    # Legacy cached keyboard compatibility
+    "📱 Hi Tek": "hi_tek",
+    "🆔 Aadhar": "aadhar",
+    "💳 PAN Lookup": "pan",
+    "🚗 Vehicle Lookup": "vehicle",
+    "Advanced Osint Search": "vehicle2",
     "🔍 Advanced Osint Search": "vehicle2",
     "🚗 Vehicle2 Lookup": "vehicle2",
     "Vehicle2 Lookup": "vehicle2",
     "🚗 Advanced Osint Search": "vehicle2",
+    "🔍🌍Leak Data Search": "vehicle2",
+    "💳 UPI Lookup": "upi",
+    "🕵️ Telegram ID Lookup": "tg",
+    "🌍 IP Lookup": "ip",
+    "🇵🇰 Pak Lookup": "pak",
+    "👨‍👩‍👧 Family Lookup": "family",
+    "📸 Instagram Lookup": "instagram",
+    "🏢 GST Lookup": "gst",
+    "📄 PAN to GST": "pan_to_gst",
     "PAN to GST": "pan_to_gst",
     "PAN To GST": "pan_to_gst",
     "pan to gst": "pan_to_gst",
+    "📡 Call Tower Lookup": "tower",
 }
 LOOKUP_TO_DISPLAY = {v: k for k, v in BUTTON_LOOKUP_MAP.items()}
 
-ALL_MAIN_BUTTON_TEXTS = {
-    "📱 Phone Lookup", "📱 Hi Tek", "🆔 Aadhar", "💳 PAN Lookup",
-    "🚗 Vehicle Lookup", "Advanced Osint Search", "🔍 Advanced Osint Search", "🚗 Vehicle2 Lookup", "Vehicle2 Lookup", "🚗 Advanced Osint Search", "💳 UPI Lookup",
-    "🕵️ Telegram ID Lookup", "🌍 IP Lookup", "🇵🇰 Pak Lookup",
-    "👨‍👩‍👧 Family Lookup", "📸 Instagram Lookup", "🏢 GST Lookup",
-    "📄 PAN to GST", "🏦 IFSC Lookup", "📡 Call Tower Lookup",
-    "📄 RC to PDF", "💣 Call/SMS Bomb", "🛑 Stop Bomb",
-    "🔗 Refer & Earn", "🎟️ Redeem Code", "👤 Owner",
-    "ℹ️ Bot Help", "👤 My Account", "🛠️ Bot Management"
+ALL_MAIN_BUTTON_TEXTS = set(BUTTON_LOOKUP_MAP.keys()) | set(BUTTON_LOOKUP_ALIASES.keys()) | {
+    "💣 Call/SMS Bomb", "🛑 Stop Bomb",
+    "🔗 Refer & Earn", "🎟️ Redeem Code",
+    "👤 My Account", "ℹ️ Help & Guide", "👑 Contact Owner", "🛠️ Admin Panel",
+    # Legacy utility buttons
+    "👤 Owner", "ℹ️ Bot Help", "🛠️ Bot Management",
 }
 
 def is_menu_button(text):
@@ -858,109 +1093,155 @@ def clear_user_pending_actions(context):
         context.user_data.pop(k, None)
 
 def get_bot_management_menu():
-    dm_s = "✅ ON" if load_dm_mode().get("enabled", True) else "🚫 OFF"
-    mt_s = "🛠️ ON" if load_maintenance().get("enabled") else "✅ OFF"
+    dm_s = "ON" if load_dm_mode().get("enabled", True) else "OFF"
+    mt_s = "ON" if load_maintenance().get("enabled") else "OFF"
     gm_s = "🟢" if load_global_mode().get("everyone_approved") else "⚪"
-    pay = load_payment(); pay_s = "✅ ON" if pay.get("enabled") else "🚫 OFF"
     pv = load_payment_verify(); av_s = "✅" if pv.get("auto_verify_enabled", True) else "🚫"
     pp_count = len(load_premium_pending())
     pp_badge = f" ({pp_count})" if pp_count > 0 else ""
     cfg = load_config()
     dc = cfg.get("default_credits", 5)
     rc = cfg.get("referral_credits", 3)
-    pb_s = "✅ ON" if cfg.get("powered_by_enabled", True) else "🚫 OFF"
+    pb_s = "ON" if cfg.get("powered_by_enabled", True) else "OFF"
     redeem_count = len(load_redeem_codes())
     kb = [
-        [InlineKeyboardButton("🤖 Broadcast", callback_data="admin_broadcast")],
-        [InlineKeyboardButton("📊 Bot Stats", callback_data="admin_stats")],
-        [InlineKeyboardButton("📈 Button Usage", callback_data="admin_usage")],
-        [InlineKeyboardButton("⏰ Recent Active", callback_data="admin_recent")],
-        [InlineKeyboardButton("👥 All Users", callback_data="admin_all_users")],
-        [InlineKeyboardButton("🔍 View Logs (In-Bot)", callback_data="admin_query_view"), InlineKeyboardButton("⬇️ Download Logs", callback_data="admin_query_scope")],
-        [InlineKeyboardButton("🔎 Find by Username", callback_data="admin_find_user")],
-        [InlineKeyboardButton("🏘️ Group Tracking", callback_data="admin_group_track")],
-        [InlineKeyboardButton("━━━ 🎁 CREDIT SETTINGS ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton(f"🎁 Default Signup Credits: {dc}", callback_data="admin_set_default_credits")],
-        [InlineKeyboardButton(f"🔗 Referral Credits: {rc}", callback_data="admin_set_referral_credits")],
-        [InlineKeyboardButton("📊 Top Referrers", callback_data="admin_top_referrers")],
-        [InlineKeyboardButton(f"🎟️ Redeem Codes Manager ({redeem_count})", callback_data="admin_redeem_menu")],
-        [InlineKeyboardButton("━━━ 🎨 BRANDING ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton(f"✨ Powered-By: {pb_s}", callback_data="admin_toggle_poweredby")],
-        [InlineKeyboardButton("✏️ Edit Powered-By Text", callback_data="admin_edit_poweredby")],
-        [InlineKeyboardButton("━━━ ⭐ PREMIUM SYSTEM ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton(f"⭐ Premium Pending Users{pp_badge}", callback_data="admin_premium_pending")],
-        [InlineKeyboardButton("👑 Premium Users List", callback_data="admin_premium_users_list")],
-        [InlineKeyboardButton("💎 Premium Plans", callback_data="admin_premium_plans")],
-        [InlineKeyboardButton("💳 Payment Manager", callback_data="admin_payment_menu"),
-         InlineKeyboardButton(f"🤖 Auto-Verify {av_s}", callback_data="admin_autoverify")],
-        [InlineKeyboardButton("━━━ 👤 USER MGMT ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton("⏰ Approve (Duration)", callback_data="admin_approve_duration")],
-        [InlineKeyboardButton("✅ Approve (Bulk)", callback_data="admin_approve_menu"), InlineKeyboardButton("❌ Unapprove", callback_data="admin_unapprove_menu")],
-        [InlineKeyboardButton(f"✅ Approve All {gm_s}", callback_data="admin_approve_all"), InlineKeyboardButton("❌ Unapprove All", callback_data="admin_unapprove_all")],
-        [InlineKeyboardButton("📋 Approved", callback_data="admin_list_approved"), InlineKeyboardButton("📋 Pending", callback_data="admin_list_pending")],
-        [InlineKeyboardButton("🚫 Block (Reason)", callback_data="admin_block"), InlineKeyboardButton("✅ Unblock", callback_data="admin_unblock")],
-        [InlineKeyboardButton("📋 Blocked", callback_data="admin_list_blocked")],
-        [InlineKeyboardButton("📝 User Notes", callback_data="admin_user_notes")],
-        [InlineKeyboardButton("🎫 Add Credits", callback_data="admin_addcredits"), InlineKeyboardButton("🗑️ Remove Credits", callback_data="admin_removecredits")],
-        [InlineKeyboardButton("💰 Credit ALL Users", callback_data="admin_credit_all")],
-        [InlineKeyboardButton("🔄 Reset Global Credit", callback_data="admin_reset_global_credit")],
-        [InlineKeyboardButton("📋 Credits List", callback_data="admin_credits_list")],
-        [InlineKeyboardButton("👤 User Details", callback_data="admin_user_details")],
-        [InlineKeyboardButton("👑 Promote Admin", callback_data="admin_promote"), InlineKeyboardButton("🚫 Demote", callback_data="admin_demote")],
+        [InlineKeyboardButton("━━ 📊 ANALYTICS & LOGS ━━", callback_data="admin_noop")],
+        [InlineKeyboardButton("📊 Bot Stats", callback_data="admin_stats"),
+         InlineKeyboardButton("📈 Usage Stats", callback_data="admin_usage")],
+        [InlineKeyboardButton("👥 All Users", callback_data="admin_all_users"),
+         InlineKeyboardButton("⏰ Recent Active", callback_data="admin_recent")],
+        [InlineKeyboardButton("🔍 View Logs", callback_data="admin_query_view"),
+         InlineKeyboardButton("⬇️ Export Logs", callback_data="admin_query_scope")],
+        [InlineKeyboardButton("🔎 Find User", callback_data="admin_find_user"),
+         InlineKeyboardButton("🏘️ Groups", callback_data="admin_group_track")],
+
+        [InlineKeyboardButton("━━ 💰 CREDITS & REWARDS ━━", callback_data="admin_noop")],
+        [InlineKeyboardButton(f"🎁 Signup: {dc}", callback_data="admin_set_default_credits"),
+         InlineKeyboardButton(f"🔗 Referral: {rc}", callback_data="admin_set_referral_credits")],
+        [InlineKeyboardButton("➕ Add Credits", callback_data="admin_addcredits"),
+         InlineKeyboardButton("➖ Deduct Credits", callback_data="admin_removecredits")],
+        [InlineKeyboardButton("💰 Credit ALL", callback_data="admin_credit_all"),
+         InlineKeyboardButton("🔄 Reset Global", callback_data="admin_reset_global_credit")],
+        [InlineKeyboardButton("📋 Credits List", callback_data="admin_credits_list"),
+         InlineKeyboardButton("🏆 Top Referrers", callback_data="admin_top_referrers")],
+        [InlineKeyboardButton(f"🎟️ Redeem Codes ({redeem_count})", callback_data="admin_redeem_menu")],
+
+        [InlineKeyboardButton("━━ ⭐ PREMIUM & PAYMENTS ━━", callback_data="admin_noop")],
+        [InlineKeyboardButton(f"⭐ Pending{pp_badge}", callback_data="admin_premium_pending"),
+         InlineKeyboardButton("👑 Premium Users", callback_data="admin_premium_users_list")],
+        [InlineKeyboardButton("💎 Plans", callback_data="admin_premium_plans"),
+         InlineKeyboardButton("💳 Payments", callback_data="admin_payment_menu")],
+        [InlineKeyboardButton(f"🤖 Auto-Verify {av_s}", callback_data="admin_autoverify"),
+         InlineKeyboardButton("📢 Broadcast", callback_data="admin_broadcast")],
+
+        [InlineKeyboardButton("━━ 👥 USER MANAGEMENT ━━", callback_data="admin_noop")],
+        [InlineKeyboardButton("⏰ Approve (Time)", callback_data="admin_approve_duration"),
+         InlineKeyboardButton("✅ Approve (Bulk)", callback_data="admin_approve_menu")],
+        [InlineKeyboardButton(f"✅ Approve All {gm_s}", callback_data="admin_approve_all"),
+         InlineKeyboardButton("❌ Unapprove", callback_data="admin_unapprove_menu")],
+        [InlineKeyboardButton("📋 Approved", callback_data="admin_list_approved"),
+         InlineKeyboardButton("⏳ Pending", callback_data="admin_list_pending")],
+        [InlineKeyboardButton("🚫 Block User", callback_data="admin_block"),
+         InlineKeyboardButton("✅ Unblock User", callback_data="admin_unblock")],
+        [InlineKeyboardButton("📋 Blocked", callback_data="admin_list_blocked"),
+         InlineKeyboardButton("❌ Unapprove All", callback_data="admin_unapprove_all")],
+        [InlineKeyboardButton("👤 User Details", callback_data="admin_user_details"),
+         InlineKeyboardButton("📝 User Notes", callback_data="admin_user_notes")],
+        [InlineKeyboardButton("👑 Promote", callback_data="admin_promote"),
+         InlineKeyboardButton("🚫 Demote", callback_data="admin_demote")],
         [InlineKeyboardButton("📋 List Admins", callback_data="admin_list_admins")],
-        [InlineKeyboardButton("━━━ 🔗 LINK BUTTONS ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton("➕ Add Link Button", callback_data="admin_add_link"), InlineKeyboardButton("🗑️ Remove Link", callback_data="admin_del_link")],
-        [InlineKeyboardButton("📋 List Link Buttons", callback_data="admin_list_links")],
-        [InlineKeyboardButton("━━━ 🎛️ BUTTON CONTROL ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton("➕ Add Button", callback_data="admin_add_button"), InlineKeyboardButton("🗑️ Delete Button", callback_data="admin_delete_button")],
-        [InlineKeyboardButton("📋 List Buttons", callback_data="admin_list_buttons")],
-        [InlineKeyboardButton("💣 Bomb API Manager", callback_data="admin_bomb_menu")],
-        [InlineKeyboardButton("🔄 Replace API", callback_data="admin_replace_api"), InlineKeyboardButton("↩️ Undo API", callback_data="admin_undo_api")],
-        [InlineKeyboardButton("📋 List API Overrides", callback_data="admin_list_api_overrides")],
-        [InlineKeyboardButton("⚙️ Prefix Modes (91)", callback_data="admin_prefix_modes")],
-        [InlineKeyboardButton("✏️ Set Prompt", callback_data="admin_set_prompt")],
-        [InlineKeyboardButton("🙈 Hide Field", callback_data="admin_hide_field"), InlineKeyboardButton("👁️ Unhide Field", callback_data="admin_unhide_field")],
-        [InlineKeyboardButton("📋 List Hidden", callback_data="admin_list_hidden")],
-        [InlineKeyboardButton("━━━ 📝 RESPONSE CONTROL ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton("📝 Add Word (Global)", callback_data="admin_addword_global")],
-        [InlineKeyboardButton("📝 Add Word (Per-Btn)", callback_data="admin_addword_button")],
-        [InlineKeyboardButton("🎯 Set Button Response", callback_data="admin_setword")],
-        [InlineKeyboardButton("🎯 Set Word (Specific)", callback_data="admin_setword_specific")],
-        [InlineKeyboardButton("🗑️ Remove Set Word", callback_data="admin_remove_setword")],
-        [InlineKeyboardButton("📝 Add to JSON", callback_data="admin_json_add")],
-        [InlineKeyboardButton("🗑️ Remove JSON Add", callback_data="admin_json_remove")],
-        [InlineKeyboardButton("📋 List JSON Adds", callback_data="admin_json_list")],
-        [InlineKeyboardButton("🗑️ Remove Add Word", callback_data="admin_remove_addword")],
-        [InlineKeyboardButton("📋 List Add Words", callback_data="admin_list_addwords")],
-        [InlineKeyboardButton("🛡️ Protect Value", callback_data="admin_protect_value")],
-        [InlineKeyboardButton("🔓 Unprotect", callback_data="admin_unprotect_value")],
-        [InlineKeyboardButton("📋 List Protected", callback_data="admin_list_protected")],
-        [InlineKeyboardButton("━━━ 🚦 ACCESS CONTROL ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton("👥 Group Only", callback_data="admin_group_only")],
-        [InlineKeyboardButton("📋 List Group Only", callback_data="admin_list_grouponly")],
-        [InlineKeyboardButton("📢 Add Force Join", callback_data="admin_add_forcejoin"), InlineKeyboardButton("🗑️ Remove FJ", callback_data="admin_remove_forcejoin")],
-        [InlineKeyboardButton("📋 List Force Joins", callback_data="admin_list_forcejoins")],
-        [InlineKeyboardButton("🔓 Grant DM", callback_data="admin_grant_dm"), InlineKeyboardButton("🔒 Revoke DM", callback_data="admin_revoke_dm")],
-        [InlineKeyboardButton("📋 DM Grant List", callback_data="admin_dm_list")],
-        [InlineKeyboardButton(f"📩 DM Mode: {dm_s}", callback_data="admin_toggle_dm")],
-        [InlineKeyboardButton("━━━ 🛠️ SYSTEM ━━━", callback_data="admin_noop")],
-        [InlineKeyboardButton(f"🔧 Maintenance: {mt_s}", callback_data="admin_toggle_maintenance")],
-        [InlineKeyboardButton(f"👤 Owner 1: @{get_owner_username()}", callback_data="admin_set_owner_username")],
-        [InlineKeyboardButton(f"👤 Owner 2: @{get_owner2_username()}", callback_data="admin_set_owner2_username")],
-        [InlineKeyboardButton("👋 Custom Welcome", callback_data="admin_set_welcome")],
-        [InlineKeyboardButton("💾 Backup Data", callback_data="admin_backup")],
-        [InlineKeyboardButton("🗑️ Clear Logs", callback_data="admin_clear_logs")],
-        [InlineKeyboardButton("❌ Close Panel", callback_data="admin_close")]
+
+        [InlineKeyboardButton("━━ 🎛️ APIS & BUTTONS ━━", callback_data="admin_noop")],
+        [InlineKeyboardButton("🔄 Replace API", callback_data="admin_replace_api"),
+         InlineKeyboardButton("↩️ Undo API", callback_data="admin_undo_api")],
+        [InlineKeyboardButton("📋 API Overrides", callback_data="admin_list_api_overrides"),
+         InlineKeyboardButton("⚙️ Prefix Modes", callback_data="admin_prefix_modes")],
+        [InlineKeyboardButton("➕ Add Button", callback_data="admin_add_button"),
+         InlineKeyboardButton("🗑️ Delete Button", callback_data="admin_delete_button")],
+        [InlineKeyboardButton("📋 List Buttons", callback_data="admin_list_buttons"),
+         InlineKeyboardButton("✏️ Set Prompt", callback_data="admin_set_prompt")],
+        [InlineKeyboardButton("➕ Add Link", callback_data="admin_add_link"),
+         InlineKeyboardButton("🗑️ Del Link", callback_data="admin_del_link")],
+        [InlineKeyboardButton("📋 List Links", callback_data="admin_list_links"),
+         InlineKeyboardButton("💣 Bomb APIs", callback_data="admin_bomb_menu")],
+
+        [InlineKeyboardButton("━━ 📝 OUTPUT & BRANDING ━━", callback_data="admin_noop")],
+        [InlineKeyboardButton("🙈 Hide Field", callback_data="admin_hide_field"),
+         InlineKeyboardButton("👁️ Unhide Field", callback_data="admin_unhide_field")],
+        [InlineKeyboardButton("📋 Hidden List", callback_data="admin_list_hidden"),
+         InlineKeyboardButton(f"✨ Powered-By: {pb_s}", callback_data="admin_toggle_poweredby")],
+        [InlineKeyboardButton("✏️ Edit Powered-By", callback_data="admin_edit_poweredby"),
+         InlineKeyboardButton("📝 Add Word (All)", callback_data="admin_addword_global")],
+        [InlineKeyboardButton("📝 Add Word (Btn)", callback_data="admin_addword_button"),
+         InlineKeyboardButton("🗑️ Del Add Word", callback_data="admin_remove_addword")],
+        [InlineKeyboardButton("📋 Add Words", callback_data="admin_list_addwords"),
+         InlineKeyboardButton("🎯 Set Response", callback_data="admin_setword")],
+        [InlineKeyboardButton("🎯 Specific Word", callback_data="admin_setword_specific"),
+         InlineKeyboardButton("🗑️ Del Set Word", callback_data="admin_remove_setword")],
+        [InlineKeyboardButton("➕ JSON Add", callback_data="admin_json_add"),
+         InlineKeyboardButton("🗑️ JSON Remove", callback_data="admin_json_remove")],
+        [InlineKeyboardButton("📋 JSON List", callback_data="admin_json_list"),
+         InlineKeyboardButton("🛡️ Protect Value", callback_data="admin_protect_value")],
+        [InlineKeyboardButton("🔓 Unprotect", callback_data="admin_unprotect_value"),
+         InlineKeyboardButton("📋 Protected", callback_data="admin_list_protected")],
+
+        [InlineKeyboardButton("━━ 🔐 ACCESS & SYSTEM ━━", callback_data="admin_noop")],
+        [InlineKeyboardButton("👥 Group Only", callback_data="admin_group_only"),
+         InlineKeyboardButton("📋 Group-Only List", callback_data="admin_list_grouponly")],
+        [InlineKeyboardButton("📢 Add ForceJoin", callback_data="admin_add_forcejoin"),
+         InlineKeyboardButton("🗑️ Del ForceJoin", callback_data="admin_remove_forcejoin")],
+        [InlineKeyboardButton("📋 ForceJoins", callback_data="admin_list_forcejoins"),
+         InlineKeyboardButton(f"📩 DM Mode: {dm_s}", callback_data="admin_toggle_dm")],
+        [InlineKeyboardButton("🔓 Grant DM", callback_data="admin_grant_dm"),
+         InlineKeyboardButton("🔒 Revoke DM", callback_data="admin_revoke_dm")],
+        [InlineKeyboardButton("📋 DM List", callback_data="admin_dm_list"),
+         InlineKeyboardButton(f"🔧 Maint: {mt_s}", callback_data="admin_toggle_maintenance")],
+        [InlineKeyboardButton(f"👑 Owner 1", callback_data="admin_set_owner_username"),
+         InlineKeyboardButton(f"👑 Owner 2", callback_data="admin_set_owner2_username")],
+        [InlineKeyboardButton("👋 Welcome Msg", callback_data="admin_set_welcome"),
+         InlineKeyboardButton("💾 Backup Zip", callback_data="admin_backup")],
+        [InlineKeyboardButton("🗑️ Clear Logs", callback_data="admin_clear_logs"),
+         InlineKeyboardButton("❌ Close Panel", callback_data="admin_close")],
     ]
     return InlineKeyboardMarkup(kb)
 
-def get_back_keyboard(): return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Return", callback_data="admin_back")]])
+def get_admin_panel_header():
+    cfg = load_config()
+    users = len(load_all_users())
+    approved = len(load_approved())
+    pending = len(load_premium_pending())
+    tc = sum(u.get("bomb_credits", 0) for u in load_data().values())
+    dm_s = "ON" if load_dm_mode().get("enabled", True) else "OFF"
+    mt_s = "ON" if load_maintenance().get("enabled") else "OFF"
+    gm_s = "ON" if load_global_mode().get("everyone_approved") else "OFF"
+    return (
+        "🛠️ *ADMIN CONTROL PANEL*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"👥 Users: `{users}`  •  ✅ Approved: `{approved}`  •  ⭐ Pending: `{pending}`\n"
+        f"💳 Credits: `{tc}`  •  🌍 Global: `{gm_s}`\n"
+        f"📩 DM: `{dm_s}`  •  🔧 Maint: `{mt_s}`\n"
+        f"👑 @{cfg.get('owner_username', 'owner')}  •  @{cfg.get('owner2_username', 'admin')}\n"
+        "━━━━━━━━━━━━━━━━━━━━"
+    )
+
+def get_back_keyboard(): return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Panel", callback_data="admin_back")]])
 
 def button_selector_keyboard(prefix):
-    kb = [[InlineKeyboardButton(d, callback_data=f"{prefix}:{l}")] for d, l in BUTTON_LOOKUP_MAP.items()]
-    for n in load_custom_buttons().keys(): kb.append([InlineKeyboardButton(f"⚙️ {n}", callback_data=f"{prefix}:custom_{n}")])
-    kb.append([InlineKeyboardButton("🌍 GLOBAL (all)", callback_data=f"{prefix}:__global__")])
-    kb.append([InlineKeyboardButton("🔙 Return", callback_data="admin_back")])
+    items = list(BUTTON_LOOKUP_MAP.items())
+    kb = []
+    for i in range(0, len(items), 2):
+        row = [InlineKeyboardButton(items[i][0], callback_data=f"{prefix}:{items[i][1]}")]
+        if i + 1 < len(items):
+            row.append(InlineKeyboardButton(items[i+1][0], callback_data=f"{prefix}:{items[i+1][1]}"))
+        kb.append(row)
+    cnames = list(load_custom_buttons().keys())
+    for i in range(0, len(cnames), 2):
+        row = [InlineKeyboardButton(f"⚙️ {cnames[i]}", callback_data=f"{prefix}:custom_{cnames[i]}")]
+        if i + 1 < len(cnames):
+            row.append(InlineKeyboardButton(f"⚙️ {cnames[i+1]}", callback_data=f"{prefix}:custom_{cnames[i+1]}"))
+        kb.append(row)
+    kb.append([InlineKeyboardButton("🌍 GLOBAL (All Buttons)", callback_data=f"{prefix}:__global__")])
+    kb.append([InlineKeyboardButton("🔙 Back to Panel", callback_data="admin_back")])
     return InlineKeyboardMarkup(kb)
 
 #==================== BOMB APIS ====================#
@@ -1102,24 +1383,32 @@ async def send_one_bomb(api, phone):
         return False
     except Exception: return False
 
-# ==================== CLEANER ====================
+# ==================== CLEANER & PROFESSIONAL FORMATTER ====================
 def clean_response_data(data, button=None):
     if isinstance(data, list):
         return [clean_response_data(item, button) for item in data if item is not None]
     if not isinstance(data, dict): return data
     hidden = {h.lower().strip() for h in load_hidden_fields()}
     if button: hidden.update({h.lower().strip() for h in get_button_hidden_fields(button)})
-    junk = ["demo","tg id to num","family-info","this is demo","sample","abhigyan","viraj","dark-info.site","hittadmin","https://t.me/","apikey","api key","powered by","buy apis","ifsc-info","gst-to-info"]
+    junk_phrases = [
+        "tg id to num", "family-info", "this is demo", "sample data", "abhigyan",
+        "viraj", "dark-info.site", "darknetwork.site", "hittadmin", "https://t.me/",
+        "apikey", "api key", "powered by", "buy apis", "ifsc-info", "gst-to-info",
+    ]
     cleaned = {}
     for k, v in data.items():
-        if k.lower().strip() in hidden or k in ["N-A","n-a"] or "\u3164" in k: continue
-        if any(kw in k.lower() for kw in ["powered by", "apikey", "api key"]): continue
+        ks = str(k).strip()
+        kl = ks.lower()
+        if kl in hidden or ks in ("N-A", "n-a") or "\u3164" in ks: continue
+        if any(kw in kl for kw in ("powered by", "apikey", "api key", "api_key")): continue
         if isinstance(v, str):
-            if any(kw in v.lower() for kw in junk): continue
-            cleaned[k] = v
+            vl = v.lower().strip()
+            if vl in ("demo", "sample", "this is demo"): continue
+            if any(kw in vl for kw in junk_phrases): continue
+            cleaned[ks] = v
         elif isinstance(v, dict):
             cn = clean_response_data(v, button)
-            if cn: cleaned[k] = cn
+            if cn: cleaned[ks] = cn
         elif isinstance(v, list):
             cl = []
             for item in v:
@@ -1127,11 +1416,198 @@ def clean_response_data(data, button=None):
                     ci = clean_response_data(item, button)
                     if ci: cl.append(ci)
                 elif isinstance(item, str):
-                    if not any(kw in item.lower() for kw in junk): cl.append(item)
-                else: cl.append(item)
-            if cl: cleaned[k] = cl
-        else: cleaned[k] = v
+                    il = item.lower().strip()
+                    if il not in ("demo", "sample", "this is demo") and not any(kw in il for kw in junk_phrases):
+                        cl.append(item)
+                elif item is not None:
+                    cl.append(item)
+            if cl: cleaned[ks] = cl
+        elif v is not None:
+            cleaned[ks] = v
     return cleaned
+
+_ACRONYMS = {
+    "id", "upi", "vpa", "ifsc", "gst", "gstin", "pan", "rc", "ip", "url", "dob",
+    "isp", "asn", "tg", "sim", "gps", "pin", "api", "pdf", "sms", "otp", "imei",
+    "imsi", "mcc", "mnc", "lac", "cid", "alt", "uid", "as", "lat", "lon", "lng",
+    "micr", "rtgs", "neft", "imps", "rto", "cc", "hp", "cn", "yr", "pk", "in",
+}
+
+def _prettify_key(key):
+    s = str(key).replace("_", " ").replace("-", " ")
+    s = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', s)
+    parts = []
+    for p in s.split():
+        pl = p.lower()
+        if pl in _ACRONYMS:
+            parts.append(pl.upper())
+        else:
+            parts.append(p.capitalize())
+    return " ".join(parts) or str(key)
+
+def _field_emoji(key):
+    kl = str(key).lower()
+    if any(x in kl for x in ("father", "fname", "parent", "s/o", "c/o", "w/o", "guardian")): return "👨"
+    if any(x in kl for x in ("mother", "mname")): return "👩"
+    if any(x in kl for x in ("full_name", "fullname", "owner", "holder", "name", "beneficiary")): return "👤"
+    if any(x in kl for x in ("mobile", "phone", "number", "num", "contact", "tel", "alt", "whatsapp")): return "📞"
+    if any(x in kl for x in ("email", "mail")): return "📧"
+    if any(x in kl for x in ("address", "addr", "street", "locality", "house", "building")): return "📍"
+    if any(x in kl for x in ("city", "district", "dist", "state", "circle", "region", "country", "zip", "pincode", "pin")): return "🗺️"
+    if any(x in kl for x in ("aadhaar", "aadhar", "uid", "id_num", "doc", "license", "dl", "passport", "voter", "ration", "family_id")): return "🆔"
+    if any(x in kl for x in ("pan", "gstin", "gst", "tin", "tax")): return "🧾"
+    if any(x in kl for x in ("upi", "vpa", "bank", "ifsc", "micr", "branch", "account", "acc", "neft", "rtgs", "imps")): return "💳"
+    if any(x in kl for x in ("dob", "birth", "age", "date", "reg_date", "created", "updated", "expiry", "valid")): return "📅"
+    if any(x in kl for x in ("gender", "sex")): return "⚧"
+    if any(x in kl for x in ("operator", "carrier", "isp", "org", "network", "provider", "telecom", "tower", "cell", "mcc", "mnc", "lac")): return "📡"
+    if any(x in kl for x in ("lat", "lon", "lng", "coord", "location", "loc", "geo", "timezone")): return "🧭"
+    if any(x in kl for x in ("vehicle", "rc", "chassis", "engine", "model", "maker", "fuel", "color", "colour", "class", "insurance", "puc")): return "🚗"
+    if any(x in kl for x in ("username", "handle", "insta", "telegram", "profile", "url", "link", "bio", "website")): return "🔗"
+    if any(x in kl for x in ("follower", "following", "post", "count", "total", "member")): return "📊"
+    if any(x in kl for x in ("status", "active", "verified", "valid", "state_code")): return "✅"
+    return "▪"
+
+def _format_scalar(val):
+    if isinstance(val, bool):
+        return "Yes" if val else "No"
+    s = str(val).strip()
+    s = re.sub(r'\s+', ' ', s)
+    return s
+
+def _render_obj_lines(obj, depth=0, max_depth=4):
+    lines = []
+    if not isinstance(obj, dict):
+        sv = _format_scalar(obj)
+        if sv:
+            lines.append(f"<code>{html.escape(sv)}</code>")
+        return lines
+    pad = "  " * depth
+    for k, v in obj.items():
+        if v in (None, "", [], {}):
+            continue
+        label = html.escape(_prettify_key(k))
+        icon = _field_emoji(k)
+        if isinstance(v, dict):
+            sub = _render_obj_lines(v, depth + 1, max_depth)
+            if sub and depth < max_depth:
+                lines.append(f"{pad}<b>{icon} {label}:</b>")
+                lines.extend(sub)
+        elif isinstance(v, list):
+            if not v:
+                continue
+            if all(not isinstance(x, (dict, list)) for x in v):
+                joined = ", ".join(_format_scalar(x) for x in v if x not in (None, ""))
+                if joined:
+                    lines.append(f"{pad}{icon} <b>{label}:</b> <code>{html.escape(joined)}</code>")
+            elif depth < max_depth:
+                lines.append(f"{pad}<b>{icon} {label} ({len(v)}):</b>")
+                for idx, item in enumerate(v, 1):
+                    if isinstance(item, dict):
+                        sub = _render_obj_lines(item, depth + 1, max_depth)
+                        if sub:
+                            lines.append(f"{pad}  <b>#{idx}</b>")
+                            lines.extend(sub)
+                    else:
+                        sv = _format_scalar(item)
+                        if sv:
+                            lines.append(f"{pad}  • <code>{html.escape(sv)}</code>")
+        else:
+            sv = _format_scalar(v)
+            if not sv:
+                continue
+            if str(k).lower() == "raw_response" and len(sv) > 120:
+                lines.append(f"<pre>{html.escape(sv[:1500])}</pre>")
+            elif len(sv) > 80:
+                lines.append(f"{pad}{icon} <b>{label}:</b> {html.escape(sv)}")
+            else:
+                lines.append(f"{pad}{icon} <b>{label}:</b> <code>{html.escape(sv)}</code>")
+    return lines
+
+def _unwrap_records(data):
+    if isinstance(data, list):
+        return data, {}
+    if not isinstance(data, dict):
+        return [data], {}
+    list_keys = ("data", "results", "result", "records", "items", "details", "info", "members", "matches")
+    for lk in list_keys:
+        if lk in data and isinstance(data[lk], list) and data[lk]:
+            extra = {k: v for k, v in data.items() if k != lk and v not in (None, "", [], {}) and str(k).lower() not in ("status", "success", "count", "total", "message")}
+            return data[lk], extra
+    for lk in ("data", "result", "results"):
+        if lk in data and isinstance(data[lk], dict) and len(data) <= 3:
+            extra = {k: v for k, v in data.items() if k != lk and v not in (None, "", [], {}) and str(k).lower() not in ("status", "success", "count", "total", "message")}
+            # Check nested list inside data
+            inner = data[lk]
+            for ilk in list_keys:
+                if ilk in inner and isinstance(inner[ilk], list) and inner[ilk]:
+                    iextra = {k: v for k, v in inner.items() if k != ilk and v not in (None, "", [], {}) and str(k).lower() not in ("status", "success", "count", "total", "message")}
+                    merged_extra = {**extra, **iextra}
+                    return inner[ilk], merged_extra
+            return [inner], extra
+    return None, data
+
+def format_data_card_html(data, title, query, emoji="🔍", credit_used=False, credits_left=None, add_words=None):
+    ts = now_ist().strftime("%d %b %Y, %I:%M %p IST")
+    parts = [
+        f"╭───────────────────────╮",
+        f"│ {emoji} <b>{html.escape(title)}</b>",
+        f"╰───────────────────────╯",
+        f"🎯 <b>Query:</b> <code>{html.escape(str(query))}</code>",
+    ]
+    if credit_used and credits_left is not None:
+        parts.append(f"💳 <b>Credit:</b> <code>-1</code>  •  <b>Balance:</b> <code>{credits_left}</code>")
+    parts.append("━━━━━━━━━━━━━━━━━━━━")
+
+    records, extra = _unwrap_records(data)
+    if records is not None:
+        if extra:
+            extra_lines = _render_obj_lines(extra)
+            if extra_lines:
+                parts.append("<blockquote>" + "\n".join(extra_lines) + "</blockquote>")
+        total_rec = len(records)
+        if total_rec > 1:
+            parts.append(f"📦 <b>Records Found:</b> <code>{total_rec}</code>\n")
+        for idx, rec in enumerate(records, 1):
+            rec_lines = _render_obj_lines(rec)
+            if not rec_lines:
+                continue
+            header = f"<b>📄 Record #{idx}</b>" if total_rec > 1 else "<b>📋 Details</b>"
+            parts.append(f"{header}\n<blockquote>" + "\n".join(rec_lines) + "</blockquote>")
+    else:
+        body_lines = _render_obj_lines(data)
+        if body_lines:
+            parts.append("<blockquote>" + "\n".join(body_lines) + "</blockquote>")
+        else:
+            parts.append("<i>No displayable fields found.</i>")
+
+    parts.append("━━━━━━━━━━━━━━━━━━━━")
+    parts.append(f"🕒 <i>{ts}</i>")
+
+    if add_words:
+        for icon, txt in add_words:
+            if txt:
+                parts.append(f"\n{icon} {html.escape(str(txt))}")
+
+    pb = powered_by_html(prefix="\n")
+    if pb:
+        parts.append(pb)
+    return "\n".join(parts)
+
+def format_data_plain_text(data, title, query):
+    ts = now_ist().strftime("%d-%m-%Y %I:%M:%S %p IST")
+    sep = "=" * 44
+    lines = [
+        sep,
+        f"  {title}",
+        f"  Query : {query}",
+        f"  Time  : {ts}",
+        sep,
+        "",
+        json.dumps(data, indent=2, ensure_ascii=False),
+        "",
+        sep,
+    ]
+    return "\n".join(lines)
 
 def apply_json_add(data, button):
     if not isinstance(data, dict): return data
@@ -1226,327 +1702,454 @@ async def show_referral_message(update, context, uid):
     await reply_message(update, context, msg, reply_markup=kb, include_user_tag=False)
 
 # ==================== LOOKUP ====================
+def _safe_parse_json(r):
+    if r.status_code == 0:
+        return None, "Connection timeout or network error. Please try again."
+    if r.status_code >= 500:
+        return None, f"Server error (HTTP {r.status_code}). Please try again later."
+    if r.status_code in (401, 403):
+        return None, f"API access error (HTTP {r.status_code}). Contact admin."
+    raw = (r.text or "").strip()
+    if not raw:
+        return None, "Empty response from API."
+    try:
+        return json.loads(raw), None
+    except Exception:
+        if raw.lower().startswith(("<!doctype html", "<html")):
+            return None, "API returned an unexpected webpage. Try again later."
+        return {"raw_response": raw}, None
+
+def _is_empty_osint(res_dict):
+    if isinstance(res_dict, list):
+        return not any(_has_real_data(item) if isinstance(item, (dict, list)) else bool(str(item).strip()) for item in res_dict if item is not None)
+    if not isinstance(res_dict, dict) or not res_dict:
+        return True
+    if res_dict.get("no_results") is True:
+        return True
+    if res_dict.get("status") in (False, "error", "fail", "failed") and not (res_dict.get("data") or res_dict.get("result") or res_dict.get("results") or res_dict.get("records")):
+        return True
+    if res_dict.get("success") is False and not (res_dict.get("data") or res_dict.get("result") or res_dict.get("results") or res_dict.get("records")):
+        return True
+    data_sec = res_dict.get("data")
+    if isinstance(data_sec, dict) and data_sec:
+        # Handle legacy deeposint dict-of-source-dicts with "title"
+        if all(isinstance(sv, dict) and "title" in sv for sv in data_sec.values()):
+            return all("no results found" in str(sv.get("title", "")).lower() for sv in data_sec.values())
+    return not _has_real_data(res_dict)
+
 async def perform_lookup(update, context, lookup_type, input_text):
     user = update.effective_user; user_id = str(user.id); uid = int(user_id)
     chat = update.effective_chat; chat_type = chat.type
     if chat_type in ["group", "supergroup"]: track_group_search(chat.id)
-    if check_flood(user_id, f"{lookup_type}:{input_text}"): await send_simple(update, "⚠️ **Slow down!** Try again in 60s."); return
+    if check_flood(user_id, f"{lookup_type}:{input_text}"):
+        await send_simple(update, "⚠️ *Slow down!* Please wait 60s before repeating the same query."); return
     track_button_use(lookup_type)
-    if is_group_only(lookup_type) and chat_type == "private": await send_simple(update, "🚫 **Group only.**"); return
+    if is_group_only(lookup_type) and chat_type == "private":
+        await send_simple(update, "🚫 *This module works in groups only.*"); return
     protected = get_button_protected(lookup_type)
-    if protected and input_text.strip().upper() in protected: await send_simple(update, "🛡️ **Access Denied**"); return
+    if protected and input_text.strip().upper() in protected:
+        await send_simple(update, "🛡️ *Access Denied* — This value is protected."); return
     spec = get_specific_set_word(lookup_type, input_text)
-    if spec: await send_simple(update, spec); log_query(user_id, user.first_name, f"{lookup_type}_spec", input_text); return
+    if spec:
+        await send_simple(update, spec); log_query(user_id, user.first_name, f"{lookup_type}_spec", input_text); return
     sw = get_button_set_word(lookup_type)
-    if sw: await send_simple(update, sw); log_query(user_id, user.first_name, f"{lookup_type}_setword", input_text); return
+    if sw:
+        await send_simple(update, sw); log_query(user_id, user.first_name, f"{lookup_type}_setword", input_text); return
 
     gm = load_global_mode()
-    is_perm = uid in ADMIN_IDS or is_user_approved(uid) or gm.get("everyone_approved", False)
-    remaining_credit_msg = ""
+    is_perm = is_admin(uid) or is_user_approved(uid) or gm.get("everyone_approved", False)
     if not is_perm:
         current = get_credits(uid)
         if current <= 0:
             await show_approval_required(update); return
-        remove_credits(uid, 1)
-        remaining = get_credits(uid)
-        remaining_credit_msg = (
-            "╔══════════════════════════╗\n"
-            f"║  💳 **1 CREDIT USED**           ║\n"
-            f"║  🔥 **LEFT: `{remaining}`**              ║\n"
-            "╚══════════════════════════╝\n\n"
-        )
 
-    loading = await update.message.reply_text(f"⏳ {user.first_name}, Fetching...", parse_mode="Markdown")
-    fj = ""; rt = ""
+    loading = await safe_reply_html(update, f"⏳ <b>{html.escape(user.first_name or 'User')}</b>, fetching intelligence data...")
+    d = None; display_query = input_text.strip(); title = "RESULT"; emoji = "🔍"
     try:
         prefix_modes = load_prefix_modes()
         if lookup_type == "vehicle":
             rc = input_text.replace(" ", "").upper()
+            display_query = rc; title = "VEHICLE RC INFO"; emoji = "🚗"
             if not rc:
-                await loading.edit_text("❌ **Invalid RC number.**\n\nSend a valid RC number (e.g. `KL41V3504`).")
+                await safe_edit_html(loading, "❌ <b>Invalid RC number.</b>\n\nSend a valid RC number (e.g. <code>HR26BT2009</code>).")
                 return
             api_tmpl = get_api_url('vehicle')
-            url = build_api_url(api_tmpl, rc) if ("{input}" in api_tmpl or "{rc}" in api_tmpl or "{vehicle}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{rc}"
+            url = build_api_url(api_tmpl, rc)
             r = await async_fetch(url, timeout=25)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict):
                 if (d.get("success") is False or d.get("error") or d.get("error_code") or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("registration_number") or d.get("owner_name") or d.get("chassis_number")):
-                    await loading.edit_text(f"⚠️ **Vehicle Not Found** for `{rc}`\n\n_Invalid RC number or details not available._")
+                    await safe_edit_html(loading, f"⚠️ <b>Vehicle Not Found</b> for <code>{html.escape(rc)}</code>\n\n<i>No credit was deducted.</i>")
                     return
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **Vehicle Not Found** for `{rc}`\n\n_Invalid RC number or details not available._")
+                await safe_edit_html(loading, f"⚠️ <b>Vehicle Not Found</b> for <code>{html.escape(rc)}</code>\n\n<i>No credit was deducted.</i>")
                 return
-            fj = json.dumps(d, indent=2); rt = f"🚗 **VEHICLE RC**\n🆔 `{rc}`\n\n```json\n{fj}\n```{powered_by_text()}"
+
         elif lookup_type == "vehicle2":
             q = input_text.strip()
+            display_query = q; title = "ADVANCED OSINT SEARCH"; emoji = "🔎"
             if not q:
-                await loading.edit_text("❌ **Invalid query.**\n\nSend a phone number, email, or query (e.g. `919506850759`).")
+                await safe_edit_html(loading, "❌ <b>Invalid query.</b>\n\nSend a phone number, email, username, or query (e.g. <code>919950076249</code>).")
                 return
             api_tmpl = get_api_url('vehicle2')
-            search_query = q
-            if search_query.isdigit() and len(search_query) == 10:
-                search_query = "91" + search_query
-            url = build_api_url(api_tmpl, search_query) if ("{input}" in api_tmpl or "{query}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{search_query}"
+            mode = prefix_modes.get("vehicle2", "with_91")
+            digits_only = re.sub(r'[^0-9]', '', q)
+            is_indian_phone = bool(re.fullmatch(r'[\+\s\-()0-9]+', q)) and len(digits_only) in (10, 11, 12)
+            search_query = normalize_phone(q, mode) if is_indian_phone else q
+            url = build_api_url(api_tmpl, search_query)
             r = await async_fetch(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=30)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
-
-            def _is_empty_osint(res_dict):
-                if not isinstance(res_dict, dict) or not res_dict: return True
-                if res_dict.get("no_results") is True or res_dict.get("status") is False: return True
-                data_sec = res_dict.get("data")
-                if not data_sec or not isinstance(data_sec, dict): return True
-                for sv in data_sec.values():
-                    if isinstance(sv, dict) and "no results found" not in str(sv.get("title", "")).lower():
-                        return False
-                return True
-
-            if isinstance(d, dict) and _is_empty_osint(d) and search_query != q:
-                url_fb = build_api_url(api_tmpl, q) if ("{input}" in api_tmpl or "{query}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{q}"
-                r_fb = await async_fetch(url_fb, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=30)
-                try: d_fb = r_fb.json()
-                except: d_fb = None
-                if d_fb and isinstance(d_fb, dict) and not _is_empty_osint(d_fb):
-                    d = d_fb
-                    search_query = q
-
-            if isinstance(d, dict):
-                if _is_empty_osint(d):
-                    await loading.edit_text(f"⚠️ **No OSINT data found** for `{q}`\n\n_No leak records matched your query._")
-                    return
-                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **No OSINT data found** for `{q}`")
+            d, err = _safe_parse_json(r)
+            if err and search_query == q:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            fj = json.dumps(d, indent=2); rt = f"🔍 **ADVANCED OSINT SEARCH**\n🎯 `{q}`\n\n```json\n{fj}\n```{powered_by_text()}"
+            if d is None or _is_empty_osint(d):
+                alt_queries = []
+                if is_indian_phone:
+                    alt = normalize_phone(q, "without_91" if mode == "with_91" else "with_91")
+                    if alt and alt != search_query:
+                        alt_queries.append(alt)
+                if q != search_query and q not in alt_queries:
+                    alt_queries.append(q)
+                for aq in alt_queries:
+                    r_fb = await async_fetch(build_api_url(api_tmpl, aq), headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=30)
+                    d_fb, _ = _safe_parse_json(r_fb)
+                    if d_fb is not None and not _is_empty_osint(d_fb):
+                        d = d_fb
+                        search_query = aq
+                        break
+            if d is None or _is_empty_osint(d):
+                await safe_edit_html(loading, f"⚠️ <b>No OSINT data found</b> for <code>{html.escape(q)}</code>\n\n<i>No leak records matched your query. No credit was deducted.</i>")
+                return
+            if isinstance(d, dict):
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            elif isinstance(d, list):
+                d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No OSINT data found</b> for <code>{html.escape(q)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type == "pan":
             c = input_text.strip().upper()
+            display_query = c; title = "PAN CARD INFO"; emoji = "💳"
             if len(c) != 10:
-                await loading.edit_text("❌ **Invalid PAN number.**\n\nSend 10-char PAN (e.g. `ABCDE1234F`)")
+                await safe_edit_html(loading, "❌ <b>Invalid PAN number.</b>\n\nSend 10-character PAN (e.g. <code>ABCDE1234F</code>).")
                 return
             api_tmpl = get_api_url('pan')
-            url = build_api_url(api_tmpl, c) if ("{input}" in api_tmpl or "{pan}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{c}"
-            r = await async_fetch(url, timeout=20)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            r = await async_fetch(build_api_url(api_tmpl, c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict):
                 if (d.get("error") or d.get("status") in (False, "error", "fail", "failed")) and not d.get("data"):
-                    err_msg = d.get("error") or d.get("message") or "PAN not found."
+                    err_msg = str(d.get("error") or d.get("message") or "PAN not found.")
                     if isinstance(d.get("raw_response"), str):
                         try:
                             sub = json.loads(d["raw_response"])
                             err_msg = sub.get("data", {}).get("errors", [{}])[0].get("message", err_msg)
                         except: pass
-                    await loading.edit_text(f"⚠️ **PAN Not Found** for `{c}`\n\n_{err_msg}_")
+                    await safe_edit_html(loading, f"⚠️ <b>PAN Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(err_msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
                 if "data" in d and isinstance(d["data"], dict):
                     d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **No data found** for `{c}`")
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
                 return
-            fj = json.dumps(d, indent=2); rt = f"💳 **PAN CARD**\n🆔 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
-        elif lookup_type == "phone":
-            mode = prefix_modes.get("phone", "without_91")
+
+        elif lookup_type in ("phone", "hi_tek"):
+            mode = prefix_modes.get(lookup_type, "without_91")
             c = normalize_phone(input_text, mode)
+            title = "PHONE LOOKUP" if lookup_type == "phone" else "HI-TEK LOOKUP"
+            emoji = "📱" if lookup_type == "phone" else "⚡"
+            display_query = c or input_text.strip()
             if not c or len(c) < 10:
-                await loading.edit_text("❌ **Invalid number.**\n\nSend 10-digit mobile (e.g. `9826XXXXXX` or `919826XXXXXX`)")
+                await safe_edit_html(loading, "❌ <b>Invalid mobile number.</b>\n\nSend a valid 10-digit number (e.g. <code>6264521406</code> or <code>916264521406</code>).")
                 return
-            api_tmpl = get_api_url('phone')
-            url = build_api_url(api_tmpl, c) if ("{input}" in api_tmpl or "{phone}" in api_tmpl) else f"{api_tmpl}{c}"
-            r = await async_fetch(url, timeout=20)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            api_tmpl = get_api_url(lookup_type)
+            r = await async_fetch(build_api_url(api_tmpl, c), timeout=25)
+            d, err = _safe_parse_json(r)
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            if not _has_real_data(d):
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if d is None or not _has_real_data(d):
                 alt = normalize_phone(input_text, "with_91" if mode == "without_91" else "without_91")
                 if alt and alt != c:
-                    alt_url = build_api_url(api_tmpl, alt) if ("{input}" in api_tmpl or "{phone}" in api_tmpl) else f"{api_tmpl}{alt}"
-                    r2 = await async_fetch(alt_url, timeout=20)
-                    try: d2 = r2.json()
-                    except: d2 = None
-                    if d2 and isinstance(d2, dict):
-                        d2 = apply_json_add(clean_response_data(d2, lookup_type), lookup_type)
-                        if _has_real_data(d2): d = d2
-            if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **No data found** for `{c}`\n\n_Number may not be in database. Try another format._")
+                    r2 = await async_fetch(build_api_url(api_tmpl, alt), timeout=25)
+                    d2, err2 = _safe_parse_json(r2)
+                    if isinstance(d2, dict): d2 = apply_json_add(clean_response_data(d2, lookup_type), lookup_type)
+                    elif isinstance(d2, list): d2 = clean_response_data(d2, lookup_type)
+                    if d2 is not None and _has_real_data(d2):
+                        d = d2; display_query = alt
+                    elif err and not err2:
+                        err = None
+            if d is None or not _has_real_data(d):
+                msg_extra = f"\n<i>{html.escape(err)}</i>" if err else "\n<i>Number may not be in the database.</i>"
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(display_query)}</code>{msg_extra}\n\n<i>No credit was deducted.</i>")
                 return
-            fj = json.dumps(d, indent=2); rt = f"📱 **PHONE INFO**\n📞 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
-        elif lookup_type == "hi_tek":
-            mode = prefix_modes.get("hi_tek", "without_91")
-            c = normalize_phone(input_text, mode)
-            if not c or len(c) < 10: await loading.edit_text("❌ Invalid number.\n\nSend 10-digit."); return
-            api_tmpl = get_api_url('hi_tek')
-            url = build_api_url(api_tmpl, c) if ("{input}" in api_tmpl or "{phone}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{c}"
-            r = await async_fetch(url, timeout=20)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            if not _has_real_data(d):
-                alt = normalize_phone(input_text, "with_91" if mode == "without_91" else "without_91")
-                if alt and alt != c:
-                    alt_url = build_api_url(api_tmpl, alt) if ("{input}" in api_tmpl or "{phone}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{alt}"
-                    r2 = await async_fetch(alt_url, timeout=20)
-                    try: d2 = r2.json()
-                    except: d2 = None
-                    if d2 and isinstance(d2, dict):
-                        d2 = apply_json_add(clean_response_data(d2, lookup_type), lookup_type)
-                        if _has_real_data(d2): d = d2
-            if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **No data found** for `{c}`"); return
-            fj = json.dumps(d, indent=2); rt = f"🔎 **DEEPSEARCH (HI TEK)**\n📞 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+
         elif lookup_type == "aadhar":
-            c = input_text.replace(" ","").replace("+","")
-            if not c.isdigit() or len(c)!=12: await loading.edit_text("❌ Invalid 12-digit."); return
-            r = await async_fetch(f"{get_api_url('aadhar')}{c}")
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            c = input_text.replace(" ", "").replace("+", "").replace("-", "")
+            display_query = c; title = "AADHAAR INFO"; emoji = "🆔"
+            if not c.isdigit() or len(c) != 12:
+                await safe_edit_html(loading, "❌ <b>Invalid Aadhaar number.</b>\n\nSend a 12-digit Aadhaar number.")
+                return
+            r = await async_fetch(build_api_url(get_api_url('aadhar'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"🪪 **AADHAAR**\n🔢 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type == "pak":
-            c = input_text.replace(" ","").replace("+","")
-            r = await async_fetch(f"{get_api_url('pak')}{c}")
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            c = input_text.replace(" ", "").replace("+", "").replace("-", "")
+            display_query = c; title = "PAK NUMBER INFO"; emoji = "🇵🇰"
+            if not c or len(c) < 7:
+                await safe_edit_html(loading, "❌ <b>Invalid Pakistan number.</b>\n\nExample: <code>03359736848</code>")
+                return
+            r = await async_fetch(build_api_url(get_api_url('pak'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"🇵🇰 **PK NUMBER INFO**\n📞 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type == "family":
             c = input_text.strip()
-            if not c.isdigit(): await loading.edit_text("❌ Numeric ID."); return
-            r = await async_fetch(f"{get_api_url('family')}{c}")
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"👥 **FAMILY INFO**\n🔢 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
-        elif lookup_type == "upi":
-            c = input_text.strip()
-            if "@" not in c:
-                await loading.edit_text("❌ **Invalid UPI ID.**\n\nExample: `user@upi`")
+            display_query = c; title = "FAMILY INFO"; emoji = "👨‍👩‍👧"
+            if not c.isdigit():
+                await safe_edit_html(loading, "❌ <b>Invalid Family ID.</b>\n\nSend a numeric Family ID.")
                 return
+            r = await async_fetch(build_api_url(get_api_url('family'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
+            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
+        elif lookup_type == "upi":
+            raw_upi = input_text.strip()
+            display_query = raw_upi; title = "UPI INFO"; emoji = "💸"
+            is_vpa = "@" in raw_upi
+            digits_only = re.sub(r'[^0-9]', '', raw_upi)
+            is_phone = (not is_vpa) and bool(re.fullmatch(r'[\+\s\-()0-9]+', raw_upi)) and len(digits_only) >= 10
+            if not is_vpa and not is_phone:
+                await safe_edit_html(loading, "❌ <b>Invalid UPI input.</b>\n\nSend a 10-digit mobile number (e.g. <code>6264521406</code>) or UPI ID (e.g. <code>user@upi</code>).")
+                return
+            mode = prefix_modes.get("upi", "without_91")
+            c = raw_upi if is_vpa else normalize_phone(raw_upi, mode)
+            display_query = c
             api_tmpl = get_api_url('upi')
-            url = build_api_url(api_tmpl, c) if ("{input}" in api_tmpl or "{upi}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{c}"
-            r = await async_fetch(url, timeout=20)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            r = await async_fetch(build_api_url(api_tmpl, c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if is_phone and (d is None or not _has_real_data(d)):
+                alt = normalize_phone(raw_upi, "with_91" if mode == "without_91" else "without_91")
+                if alt and alt != c:
+                    r2 = await async_fetch(build_api_url(api_tmpl, alt), timeout=25)
+                    d2, err2 = _safe_parse_json(r2)
+                    if d2 is not None and _has_real_data(d2):
+                        d = d2; err = None; display_query = alt
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict):
                 verif = d.get("verification", {})
                 if isinstance(verif, dict) and verif.get("validVpa") is False:
-                    await loading.edit_text(f"⚠️ **UPI Not Found / Invalid** for `{c}`")
+                    await safe_edit_html(loading, f"⚠️ <b>UPI Not Found / Invalid</b> for <code>{html.escape(display_query)}</code>\n\n<i>No credit was deducted.</i>")
                     return
-                if (d.get("error") or d.get("status") in (False, "error", "fail", "failed")) and not d.get("verification"):
-                    err_msg = d.get("error") or d.get("message") or "UPI lookup failed."
-                    await loading.edit_text(f"⚠️ **UPI Not Found** for `{c}`\n\n_{err_msg}_")
+                if (d.get("error") or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("verification") or d.get("data") or d.get("result") or d.get("results")):
+                    err_msg = str(d.get("error") or d.get("message") or "UPI lookup failed.")
+                    await safe_edit_html(loading, f"⚠️ <b>UPI Not Found</b> for <code>{html.escape(display_query)}</code>\n<i>{html.escape(err_msg)}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            elif isinstance(d, list):
+                d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No UPI data found</b> for <code>{html.escape(display_query)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
+        elif lookup_type == "tg":
+            c = input_text.strip().lstrip("@")
+            display_query = f"{c} ({'ID' if c.isdigit() else 'Username'})"; title = "TELEGRAM OSINT"; emoji = "✈️"
+            if not c:
+                await safe_edit_html(loading, "❌ <b>Send a Telegram ID or username.</b>")
+                return
+            if c in RESTRICTED_IDS:
+                await safe_edit_html(loading, "🚫 <b>This ID is restricted.</b>")
+                return
+            r = await async_fetch(build_api_url(get_api_url('tg'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
+            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
+        elif lookup_type == "ip":
+            c = input_text.strip()
+            display_query = c; title = "IP GEOLOCATION"; emoji = "🌍"
+            if not c:
+                await safe_edit_html(loading, "❌ <b>Send a valid IP or domain.</b>")
+                return
+            r = await async_fetch(f"{get_api_url('ip')}{quote(c, safe='.:-')}?fields=status,message,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query", timeout=20)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
+            if isinstance(d, dict):
+                if d.get("status") == "fail":
+                    await safe_edit_html(loading, f"⚠️ <b>Invalid IP / Domain</b>: <code>{html.escape(c)}</code>\n<i>{html.escape(str(d.get('message', 'Lookup failed')))}</i>\n\n<i>No credit was deducted.</i>")
                     return
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **No data found** for `{c}`")
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
                 return
-            fj = json.dumps(d, indent=2); rt = f"⚡ **UPI INFO**\n🆔 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
-        elif lookup_type == "tg":
-            c = input_text.strip().lstrip("@")
-            if not c: await loading.edit_text("❌ Send ID/username."); return
-            if c in RESTRICTED_IDS: await loading.edit_text("❌ Restricted."); return
-            r = await async_fetch(f"{get_api_url('tg')}{c}")
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            if not d: await loading.edit_text(f"⚠️ **No Data** `{c}`"); return
-            fj = json.dumps(d, indent=2)
-            rt = f"🐙 **TELEGRAM OSINT**\n🎯 `{c}` ({'ID' if c.isdigit() else 'Username'})\n\n```json\n{fj}\n```{powered_by_text()}"
-        elif lookup_type == "ip":
-            c = input_text.strip()
-            r = await async_fetch(f"{get_api_url('ip')}{c}?fields=status,message,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query")
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
-            if isinstance(d, dict):
-                d = {"error": d.get("message","Invalid IP")} if d.get("status") == "fail" else {"data": d}
-                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"🌍 **IP INFO**\n🌐 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+
         elif lookup_type == "instagram":
             c = input_text.strip().lstrip("@")
-            if not c: await loading.edit_text("❌ Username required."); return
-            r = await async_fetch(get_api_url('instagram').format(c))
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            display_query = f"@{c}"; title = "INSTAGRAM PROFILE"; emoji = "📸"
+            if not c:
+                await safe_edit_html(loading, "❌ <b>Username required.</b>")
+                return
+            r = await async_fetch(build_api_url(get_api_url('instagram'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"📸 **INSTAGRAM**\n👤 `@{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>Profile not found</b> for <code>@{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type == "gst":
             c = input_text.strip().upper()
-            if not c: await loading.edit_text("❌ GSTIN required."); return
-            r = await async_fetch(get_api_url('gst').format(c))
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            display_query = c; title = "GST INFO"; emoji = "🏢"
+            if not c:
+                await safe_edit_html(loading, "❌ <b>GSTIN required.</b>")
+                return
+            r = await async_fetch(build_api_url(get_api_url('gst'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"🏢 **GST**\n🔢 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>GST not found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type == "pan_to_gst":
             c = input_text.strip().upper()
-            if len(c)!=10: await loading.edit_text("❌ 10-char PAN."); return
-            api_tmpl = get_api_url('pan_to_gst')
-            url = build_api_url(api_tmpl, c) if ("{input}" in api_tmpl or "{pan}" in api_tmpl or "{keyword}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{c}"
-            r = await async_fetch(url, timeout=30)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            display_query = c; title = "PAN TO GST"; emoji = "🧾"
+            if len(c) != 10:
+                await safe_edit_html(loading, "❌ <b>Invalid PAN.</b> Send a 10-character PAN.")
+                return
+            r = await async_fetch(build_api_url(get_api_url('pan_to_gst'), c), timeout=30)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict):
                 if d.get("success") is False or d.get("status") in (False, "error", "fail", "failed"):
-                    msg = d.get("message") or d.get("error") or "No GST records found for this PAN."
-                    await loading.edit_text(f"⚠️ **PAN to GST Not Found** for `{c}`\n\n_{msg}_")
+                    msg = str(d.get("message") or d.get("error") or "No GST records found for this PAN.")
+                    await safe_edit_html(loading, f"⚠️ <b>PAN to GST Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
                 if "data" in d and isinstance(d["data"], dict):
                     d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **No GST records found** for `{c}`")
+                await safe_edit_html(loading, f"⚠️ <b>No GST records found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
                 return
-            fj = json.dumps(d, indent=2); rt = f"📄 **PAN → GST**\n🆔 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+
         elif lookup_type == "ifsc":
             c = input_text.strip().upper()
-            if len(c)!=11: await loading.edit_text("❌ 11-char IFSC."); return
-            api_tmpl = get_api_url('ifsc')
-            url = build_api_url(api_tmpl, c) if ("{input}" in api_tmpl or "{ifsc}" in api_tmpl or "{}" in api_tmpl) else f"{api_tmpl}{c}"
-            r = await async_fetch(url, timeout=20)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            display_query = c; title = "IFSC BANK INFO"; emoji = "🏦"
+            if len(c) != 11:
+                await safe_edit_html(loading, "❌ <b>Invalid IFSC.</b> Send an 11-character IFSC code.")
+                return
+            r = await async_fetch(build_api_url(get_api_url('ifsc'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict):
                 if d.get("status") in (False, "error", "fail", "failed") and not d.get("data"):
-                    msg = d.get("message", "No bank branch found.")
-                    await loading.edit_text(f"⚠️ **IFSC Not Found** for `{c}`\n\n_{msg}_")
+                    msg = str(d.get("message", "No bank branch found."))
+                    await safe_edit_html(loading, f"⚠️ <b>IFSC Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
-                if "data" in d and isinstance(d["data"], dict): d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
-                d = clean_response_data(d, lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"🏦 **IFSC**\n🔢 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+                if "data" in d and isinstance(d["data"], dict):
+                    d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No bank branch found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type == "tower":
             mode = prefix_modes.get("tower", "with_91")
             c = normalize_phone(input_text, mode)
-            if not c or len(c) < 10: await loading.edit_text("❌ Invalid number."); return
-            r = await async_fetch(get_api_url('tower').format(c), timeout=20)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            display_query = c or input_text.strip(); title = "CALL TOWER LOCATION"; emoji = "📡"
+            if not c or len(c) < 10:
+                await safe_edit_html(loading, "❌ <b>Invalid mobile number.</b>")
+                return
+            api_tmpl = get_api_url('tower')
+            r = await async_fetch(build_api_url(api_tmpl, c), timeout=25)
+            d, err = _safe_parse_json(r)
             if isinstance(d, dict):
-                if "fields" in d and isinstance(d["fields"], dict): d["fields"] = apply_json_add(clean_response_data(d["fields"], lookup_type), lookup_type)
+                if "fields" in d and isinstance(d["fields"], dict):
+                    d["fields"] = apply_json_add(clean_response_data(d["fields"], lookup_type), lookup_type)
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            if not _has_real_data(d):
+            if d is None or not _has_real_data(d):
                 alt = normalize_phone(input_text, "without_91" if mode == "with_91" else "with_91")
                 if alt and alt != c:
-                    r2 = await async_fetch(get_api_url('tower').format(alt), timeout=20)
-                    try: d2 = r2.json()
-                    except: d2 = None
-                    if d2 and isinstance(d2, dict):
+                    r2 = await async_fetch(build_api_url(api_tmpl, alt), timeout=25)
+                    d2, _ = _safe_parse_json(r2)
+                    if isinstance(d2, dict):
                         d2 = apply_json_add(clean_response_data(d2, lookup_type), lookup_type)
-                        if _has_real_data(d2): d = d2
-            if not _has_real_data(d):
-                await loading.edit_text(f"⚠️ **No data found** for `{c}`"); return
-            fj = json.dumps(d, indent=2); rt = f"📡 **TOWER LOCATION**\n📞 `{c}`\n\n```json\n{fj}\n```{powered_by_text()}"
+                        if _has_real_data(d2):
+                            d = d2; display_query = alt
+            if d is None or not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No tower data found</b> for <code>{html.escape(display_query)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type == "rc_pdf":
             c = input_text.strip().upper().replace(" ", "")
-            if not c: await loading.edit_text("❌ RC number required."); return
-            url = f"{get_api_url('rc_pdf')}{c}"
+            if not c:
+                await safe_edit_html(loading, "❌ <b>RC number required.</b>")
+                return
+            url = build_api_url(get_api_url('rc_pdf'), c)
             session = await get_aio_session()
             try:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as r:
-                    if r.status != 200: await loading.edit_text(f"⚠️ API: `{r.status}`"); return
+                    if r.status != 200:
+                        await safe_edit_html(loading, f"⚠️ <b>API Error:</b> HTTP <code>{r.status}</code>\n\n<i>No credit was deducted.</i>")
+                        return
                     content = await r.read(); ct = r.headers.get("Content-Type", "").lower()
+                if not content or len(content) < 64:
+                    await safe_edit_html(loading, f"⚠️ <b>RC report not available</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                    return
+                credit_line = ""
+                if not is_perm:
+                    remove_credits(uid, 1)
+                    credit_line = f"\n💳 <b>Credit:</b> <code>-1</code>  •  <b>Balance:</b> <code>{get_credits(uid)}</code>"
                 await loading.delete()
                 cleanup_rc_cache()
                 cache_id = f"{uid}_{int(time.time())}_{c}"
@@ -1555,46 +2158,101 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 dl_kb = InlineKeyboardMarkup([[
                     InlineKeyboardButton("📥 Download Image", callback_data=f"rcdl_img:{cache_id}"),
                     InlineKeyboardButton("📥 Download PDF", callback_data=f"rcdl_pdf:{cache_id}")]])
-                caption_text = (f"📄 **RC Report Ready** – `{c}`\n━━━━━━━━━━━━━━━━━━━━━━\n✅ Report generated!\n\n📥 **Use buttons below**\n🔒 Secure download (no external links){powered_by_text()}")
+                caption_text = (
+                    f"╭───────────────────────╮\n"
+                    f"│ 📄 <b>RC REPORT READY</b>\n"
+                    f"╰───────────────────────╯\n"
+                    f"🎯 <b>RC Number:</b> <code>{html.escape(c)}</code>{credit_line}\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"✅ Report generated successfully!\n"
+                    f"📥 Use the buttons below to download."
+                    f"{powered_by_html(prefix=chr(10)*2)}"
+                )
                 is_pdf = content[:4] == b"%PDF" or "pdf" in ct
                 is_img = (not is_pdf) and (content[:3] in (b"\xff\xd8\xff", b"\x89PN") or "image" in ct)
                 if is_pdf:
                     fd = io.BytesIO(content); fd.name = f"RC_{c}.pdf"
-                    await update.message.reply_document(document=fd, caption=caption_text, parse_mode="Markdown", reply_markup=dl_kb)
+                    await update.message.reply_document(document=fd, caption=caption_text, parse_mode="HTML", reply_markup=dl_kb)
                 elif is_img:
                     fd = io.BytesIO(content); fd.name = f"RC_{c}.jpg"
-                    try: await update.message.reply_photo(photo=fd, caption=caption_text, parse_mode="Markdown", reply_markup=dl_kb)
-                    except:
+                    try:
+                        await update.message.reply_photo(photo=fd, caption=caption_text, parse_mode="HTML", reply_markup=dl_kb)
+                    except Exception:
                         fd.seek(0); fd.name = f"RC_{c}.jpg"
-                        await update.message.reply_document(document=fd, caption=caption_text, parse_mode="Markdown", reply_markup=dl_kb)
+                        await update.message.reply_document(document=fd, caption=caption_text, parse_mode="HTML", reply_markup=dl_kb)
                 else:
                     fd = io.BytesIO(content); fd.name = f"RC_{c}.bin"
-                    await update.message.reply_document(document=fd, caption=caption_text, parse_mode="Markdown", reply_markup=dl_kb)
+                    await update.message.reply_document(document=fd, caption=caption_text, parse_mode="HTML", reply_markup=dl_kb)
                 log_query(user_id, user.first_name, "rc_pdf", c); return
-            except Exception as e: await loading.edit_text(f"⚠️ Error: `{str(e)}`"); return
+            except Exception as e:
+                await safe_edit_html(loading, f"⚠️ <b>Error:</b> <code>{html.escape(str(e))}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
         elif lookup_type.startswith("custom_"):
             bn = lookup_type[7:]; cb = load_custom_buttons()
-            if bn not in cb: await loading.edit_text("❌ Not found."); return
+            display_query = input_text.strip(); title = bn.upper(); emoji = "⚙️"
+            if bn not in cb:
+                await safe_edit_html(loading, "❌ <b>Module not found.</b>")
+                return
             api = get_api_url(lookup_type)
-            if not api: await loading.edit_text(f"ℹ️ **{bn}** – No API."); return
-            url = build_api_url(api, input_text.strip())
-            r = await async_fetch(url)
-            try: d = r.json()
-            except: d = {"raw_response": r.text}
+            if not api:
+                await safe_edit_html(loading, f"ℹ️ <b>{html.escape(bn)}</b> — No API configured.")
+                return
+            r = await async_fetch(build_api_url(api, input_text.strip()), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
-            fj = json.dumps(d, indent=2); rt = f"⚙️ **{bn.upper()}**\n🔍 `{input_text}`\n\n```json\n{fj}\n```{powered_by_text()}"
-    except Exception as e: await loading.edit_text(f"⚠️ **Error:** `{str(e)}`"); return
-    gw = get_button_add_word("__global__"); bw = get_button_add_word(lookup_type)
-    if gw: rt += f"\n\n━━━━━━━━━━━━━━━━━━━━━━\n📢 {gw}"
-    if bw: rt += f"\n\n━━━━━━━━━━━━━━━━━━━━━━\n📌 {bw}"
+            elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(display_query)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+        else:
+            await safe_edit_html(loading, "⚠️ <b>Unknown lookup module.</b>")
+            return
+    except Exception as e:
+        logger.error(f"perform_lookup({lookup_type}) error: {e}")
+        await safe_edit_html(loading, f"⚠️ <b>Error:</b> <code>{html.escape(str(e))}</code>\n\n<i>No credit was deducted.</i>")
+        return
+
+    # Deduct credit ONLY after verified real data is ready
+    credit_used = False; credits_left = None
+    if not is_perm:
+        remove_credits(uid, 1)
+        credit_used = True
+        credits_left = get_credits(uid)
+
+    add_words = []
+    gw = get_button_add_word("__global__")
+    bw = get_button_add_word(lookup_type)
+    if gw: add_words.append(("📢", gw))
+    if bw: add_words.append(("📌", bw))
+
     log_query(user_id, user.first_name, lookup_type, input_text)
-    final_rt = remaining_credit_msg + rt
-    if len(final_rt) > 4000:
+    card_html = format_data_card_html(
+        d, title=title, query=display_query, emoji=emoji,
+        credit_used=credit_used, credits_left=credits_left, add_words=add_words
+    )
+
+    if len(card_html) > 3950:
         rep_name = "advanced_osint_search" if lookup_type == "vehicle2" else lookup_type
-        fd = io.BytesIO(fj.encode('utf-8')); fd.name = f"{rep_name}.txt"
+        plain_rep = format_data_plain_text(d, title=title, query=display_query)
+        fd = io.BytesIO(plain_rep.encode('utf-8'))
+        fd.name = f"{rep_name}_{re.sub(r'[^A-Za-z0-9]+', '_', str(display_query))[:20]}.txt"
+        cap_parts = [
+            f"{emoji} <b>{html.escape(title)}</b>",
+            f"🎯 <b>Query:</b> <code>{html.escape(str(display_query))}</code>",
+        ]
+        if credit_used and credits_left is not None:
+            cap_parts.append(f"💳 <b>Credit:</b> <code>-1</code>  •  <b>Balance:</b> <code>{credits_left}</code>")
+        cap_parts.append("\n📄 <i>Full report attached below (data exceeds message limit).</i>")
+        pb = powered_by_html(prefix="\n")
+        if pb: cap_parts.append(pb)
         await loading.delete()
-        await update.message.reply_document(document=fd, caption=f"{remaining_credit_msg}📄 Report", parse_mode="Markdown")
-    else: await loading.edit_text(final_rt, parse_mode="Markdown", disable_web_page_preview=True)
+        await update.message.reply_document(document=fd, caption="\n".join(cap_parts), parse_mode="HTML")
+    else:
+        await safe_edit_html(loading, card_html)
 
 # ==================== RC DOWNLOAD ====================
 async def rc_download_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1817,6 +2475,25 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             au = users.get(rid, {})
             txt += f"**{i}.** {au.get('full_name','?')} (`{rid}`)\n   👥 Referrals: `{len(rlist)}`\n\n"
         await q.edit_message_text(txt, parse_mode="Markdown", reply_markup=get_back_keyboard())
+    elif data == "admin_toggle_poweredby":
+        cfg = load_config()
+        cfg["powered_by_enabled"] = not cfg.get("powered_by_enabled", True)
+        save_config(cfg); invalidate_menu_cache()
+        state = "✅ ON" if cfg["powered_by_enabled"] else "🚫 OFF"
+        await q.edit_message_text(
+            f"✨ *Powered-By Footer:* {state}\n\n{get_admin_panel_header()}",
+            parse_mode="Markdown", reply_markup=get_cached_menu())
+    elif data == "admin_edit_poweredby":
+        cfg = load_config()
+        context.user_data["admin_action"] = "edit_poweredby"
+        cur = cfg.get("powered_by", "✨ *Powered by {owner}*")
+        await q.edit_message_text(
+            "✏️ *EDIT POWERED-BY TEXT*\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"Current:\n`{cur}`\n\n"
+            "Placeholders: `{owner}`, `{display}`\n"
+            "Send new text (or `default` to reset):",
+            parse_mode="Markdown", reply_markup=get_back_keyboard())
     # REDEEM CODES
     elif data == "admin_redeem_menu":
         txt, kb = _build_redeem_menu_view()
@@ -1974,8 +2651,8 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         txt = "===== QUERY LOG =====\n\n"
         for e in log: txt += f"{to_ist_str(e['timestamp'])} | {e['name']} ({e['user_id']}) | {e['type'].upper()} | {e['query']}\n"
         fd = io.BytesIO(txt.encode()); fd.name = f"query_log_{now_ist().strftime('%Y%m%d_%H%M')}.txt"
-        await q.message.reply_document(document=fd, caption=f"📄 `{len(log)}` logs")
-        await q.edit_message_text(f"✅ Sent `{len(log)}`.", reply_markup=get_back_keyboard())
+        await q.message.reply_document(document=fd, caption=f"📄 `{len(log)}` logs", parse_mode="Markdown")
+        await q.edit_message_text(f"✅ Sent `{len(log)}`.", parse_mode="Markdown", reply_markup=get_back_keyboard())
     # PREMIUM
     elif data == "admin_premium_pending": await premium_pending_view(q, 0)
     elif data.startswith("pp_page:"): await premium_pending_view(q, int(data.split(":")[1]))
@@ -2312,7 +2989,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
               [InlineKeyboardButton("🔙 Return", callback_data="admin_back")]]
         await q.edit_message_text("🗑️ **Delete Menu**", reply_markup=InlineKeyboardMarkup(kb))
     elif data == "admin_hide_default_btn":
-        kb = []; all_d = list(BUTTON_LOOKUP_MAP.keys()) + ["💣 Call/SMS Bomb", "👤 Owner", "ℹ️ Bot Help", "👤 My Account", "🔗 Refer & Earn", "🎟️ Redeem Code"]
+        kb = []; all_d = list(BUTTON_LOOKUP_MAP.keys()) + ["💣 Call/SMS Bomb", "🔗 Refer & Earn", "🎟️ Redeem Code", "👤 My Account", "ℹ️ Help & Guide", "👑 Contact Owner"]
         h = load_hidden_buttons()
         for d in all_d:
             if d not in h: kb.append([InlineKeyboardButton(f"🙈 {d}", callback_data=f"hidebtn:{d}")])
@@ -2672,7 +3349,10 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("🗑️ Removed.", reply_markup=get_back_keyboard())
     elif data == "admin_back":
         clear_user_pending_actions(context)
-        await q.edit_message_text("🛠️ **Admin Panel:**", reply_markup=get_cached_menu())
+        try:
+            await q.edit_message_text(get_admin_panel_header(), parse_mode="Markdown", reply_markup=get_cached_menu())
+        except Exception:
+            await q.edit_message_text("🛠️ Admin Panel", reply_markup=get_cached_menu())
 
 # ==================== VERIFY ====================
 async def verify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2689,7 +3369,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     clear_user_pending_actions(context)
 
     users_before = load_all_users()
-    is_new_user = str(uid) not in users_before
+    data_before = load_data()
+    is_new_user = (str(uid) not in users_before) and (str(uid) not in data_before)
 
     if is_new_user and context.args:
         arg = context.args[0]
@@ -2703,7 +3384,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         rd = load_data()
                         rid = str(referrer_id)
                         if rid not in rd:
-                            rd[rid] = {"name": "Unknown", "bomb_credits": 0, "username": None}
+                            rd[rid] = {"name": "Unknown", "bomb_credits": get_default_credits(), "username": None, "signup_credits_given": True, "signup_at": now_ist().isoformat()}
                         rd[rid]["bomb_credits"] = rd[rid].get("bomb_credits", 0) + ref_credits
                         rd[rid]["referral_count"] = rd[rid].get("referral_count", 0) + 1
                         save_data(rd)
@@ -2718,10 +3399,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         try:
                             await context.bot.send_message(
                                 chat_id=referrer_id,
-                                text=(f"🎉 **NEW REFERRAL!**\n━━━━━━━━━━━━━━━━━━━━━━\n"
-                                      f"👤 **{user.full_name}** just joined via your link!\n"
+                                text=(f"🎉 *NEW REFERRAL!*\n━━━━━━━━━━━━━━━━━━━━\n"
+                                      f"👤 *{user.full_name}* just joined via your link!\n"
                                       f"🆔 `{uid}`\n🌐 @{user.username or 'N/A'}\n\n"
-                                      f"💳 **+`{ref_credits}` credits added to your account!**"),
+                                      f"💳 *+{ref_credits} credits added to your account!*"),
                                 parse_mode="Markdown"
                             )
                         except: pass
@@ -2729,7 +3410,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         logger.error(f"Referral credit error: {e}")
 
     track_user(user); track_group(update.effective_chat)
-    ud = get_user_data(uid, user.first_name); ud["username"] = user.username or "NoUsername"; save_data(load_data())
+    ud_all = load_data()
+    ud = get_user_data(uid, user.first_name)
+    ud["username"] = user.username or "NoUsername"
+    ud_all[str(uid)] = ud
+    save_data(ud_all)
 
     mt = load_maintenance()
     if mt.get("enabled") and not is_admin(uid):
@@ -2777,20 +3462,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     credits = get_credits(uid)
     features = build_features_list()
 
-    header = "🔍 **LEAK DETECTOR — INTELLIGENCE SYSTEM** 🔍\n━━━━━━━━━━━━━━━━━━━━━━"
+    safe_fname = html.escape(user.full_name or "User")
     msg = (
-        f"{header}\n\n"
-        f"👤 **Welcome, {user.full_name}!**{exp_txt}\n\n"
-        f"╔════════════════════════╗\n"
-        f"║  💰 **YOUR CREDITS: `{credits}`**\n"
-        f"╚════════════════════════╝\n\n"
-        f"📋 **AVAILABLE FEATURES:**\n"
-        f"{features}\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"👇 **Select any feature below to start:**"
+        f"╭───────────────────────╮\n"
+        f"│ 🔍 <b>LEAK DETECTOR OSINT</b>\n"
+        f"╰───────────────────────╯\n"
+        f"👤 <b>Welcome, {safe_fname}!</b>{exp_txt.replace('**', '').replace('`', '')}\n\n"
+        f"<blockquote>💰 <b>Available Credits:</b> <code>{credits}</code>\n"
+        f"⚡ <b>Billing:</b> 1 credit per successful search\n"
+        f"🛡️ <b>Failed / empty searches are FREE</b></blockquote>\n\n"
+        f"📋 <b>AVAILABLE MODULES</b>\n"
+        f"{html.escape(features)}\n\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👇 <i>Select a module below to start:</i>"
     )
 
-    await reply_message(update, context, msg, reply_markup=get_keyboard(uid))
+    await safe_reply_html(update, msg, reply_markup=get_keyboard(uid))
 
 # ==================== HANDLE PHOTO ====================
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2868,12 +3555,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "🎟️ Redeem Code":
         context.user_data["awaiting_redeem"] = True
         await reply_message(update, context,
-            "🎟️ **REDEEM CODE**\n"
-            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            "📝 **Send your redeem code below:**\n\n"
+            "🎟️ *REDEEM CODE*\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            "📝 *Send your redeem code below:*\n\n"
             "💡 _Example:_ `ABC123XY45`\n\n"
-            "⚠️ Code is case-sensitive.\n"
-            "✅ You'll get credits instantly!",
+            "ℹ️ Code is case-insensitive.\n"
+            "✅ Credits are added instantly!",
             include_user_tag=False)
         return
 
@@ -2923,8 +3610,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if is_admin(uid): return True, None, True
         if uid in load_blocked(): return False, "⛔ Blocked.", False
         gm = load_global_mode()
-        if gm.get("everyone_approved", False):
-            d = get_user_data(uid); return (True, d, False) if d.get("bomb_credits", 0) > 0 else (True, None, True)
+        if gm.get("everyone_approved", False): return True, None, True
         if is_user_approved(uid): return True, None, True
         d = get_user_data(uid); c = d.get("bomb_credits", 0)
         if c > 0: return True, d, False
@@ -2933,21 +3619,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ok, ud, perm = access()
 
     if not ok and not is_admin(uid):
-        feature_clicked = (
-            text in BUTTON_LOOKUP_MAP or
-            text in BUTTON_LOOKUP_ALIASES or
-            text in load_custom_buttons() or
-            text in load_link_buttons() or
-            text == "💣 Call/SMS Bomb" or
-            text in ["📱 Phone Lookup", "📱 Hi Tek", "🆔 Aadhar", "💳 PAN Lookup",
-                     "🚗 Vehicle Lookup", "Advanced Osint Search", "🔍 Advanced Osint Search", "🚗 Vehicle2 Lookup", "Vehicle2 Lookup", "🚗 Advanced Osint Search", "💳 UPI Lookup",
-                     "🕵️ Telegram ID Lookup", "🌍 IP Lookup", "🇵🇰 Pak Lookup",
-                     "👨‍👩‍👧 Family Lookup", "📸 Instagram Lookup", "🏢 GST Lookup",
-                     "📄 PAN to GST", "🏦 IFSC Lookup", "📡 Call Tower Lookup",
-                     "📄 RC to PDF"]
-        )
-        if feature_clicked:
-            await show_approval_required(update); return
         await show_approval_required(update); return
 
     if is_admin(uid) and context.user_data.get("admin_action"):
@@ -3094,7 +3765,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lst = []
             for tid in ids:
                 t = int(tid); set_approval(t, 0); lst.append(str(t))
-                try: await context.bot.send_message(chat_id=t, text="🎉 **Approved!**")
+                try: await context.bot.send_message(chat_id=t, text="🎉 *Your account has been Approved!*", parse_mode="Markdown")
                 except: pass
             await reply_message(update, context, f"✅ **Bulk Approved** `{len(lst)}`"); return
         elif a == "unapprove_user":
@@ -3144,7 +3815,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     tid = int(tokens[0]); amt = int(tokens[1])
                     context.user_data.pop("admin_action", None)
                     add_credits(tid, amt)
-                    try: await context.bot.send_message(chat_id=tid, text=f"🎉 +{amt} credits! Balance: `{get_credits(tid)}`")
+                    try: await context.bot.send_message(chat_id=tid, text=f"🎉 +{amt} credits! Balance: `{get_credits(tid)}`", parse_mode="Markdown")
                     except: pass
                     await reply_message(update, context, f"✅ Added `{amt}` credits to `{tid}`. Balance: `{get_credits(tid)}`")
                     return
@@ -3162,7 +3833,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     amt = int(text)
                     for tid in ids:
                         t = int(tid); add_credits(t, amt)
-                        try: await context.bot.send_message(chat_id=t, text=f"🎉 +{amt} credits! Balance: `{get_credits(t)}`")
+                        try: await context.bot.send_message(chat_id=t, text=f"🎉 +{amt} credits! Balance: `{get_credits(t)}`", parse_mode="Markdown")
                         except: pass
                     await reply_message(update, context, f"✅ Added `{amt}` to `{len(ids)}` user(s).")
                 else:
@@ -3176,13 +3847,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     context.user_data.pop("admin_action", None)
                     if arg2 == "all":
                         remove_credits(tid, None)
-                        try: await context.bot.send_message(chat_id=tid, text=f"⚠️ All credits removed. Balance: `0`")
+                        try: await context.bot.send_message(chat_id=tid, text=f"⚠️ All credits removed. Balance: `0`", parse_mode="Markdown")
                         except: pass
                         await reply_message(update, context, f"🗑️ Removed all credits from `{tid}`. Balance: `0`")
                     elif arg2.isdigit():
                         amt = int(arg2)
                         remove_credits(tid, amt)
-                        try: await context.bot.send_message(chat_id=tid, text=f"⚠️ -{amt} credits deducted. Balance: `{get_credits(tid)}`")
+                        try: await context.bot.send_message(chat_id=tid, text=f"⚠️ -{amt} credits deducted. Balance: `{get_credits(tid)}`", parse_mode="Markdown")
                         except: pass
                         await reply_message(update, context, f"🗑️ Removed `{amt}` credits from `{tid}`. Balance: `{get_credits(tid)}`")
                     else:
@@ -3202,14 +3873,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if val == "all":
                     for tid in ids:
                         t = int(tid); remove_credits(t, None)
-                        try: await context.bot.send_message(chat_id=t, text=f"⚠️ All credits removed. Balance: `0`")
+                        try: await context.bot.send_message(chat_id=t, text=f"⚠️ All credits removed. Balance: `0`", parse_mode="Markdown")
                         except: pass
                     await reply_message(update, context, f"🗑️ Removed all credits from `{len(ids)}` user(s).")
                 elif val.isdigit():
                     amt = int(val)
                     for tid in ids:
                         t = int(tid); remove_credits(t, amt)
-                        try: await context.bot.send_message(chat_id=t, text=f"⚠️ -{amt} credits deducted. Balance: `{get_credits(t)}`")
+                        try: await context.bot.send_message(chat_id=t, text=f"⚠️ -{amt} credits deducted. Balance: `{get_credits(t)}`", parse_mode="Markdown")
                         except: pass
                     await reply_message(update, context, f"🗑️ Removed `{amt}` credits from `{len(ids)}` user(s).")
                 else:
@@ -3442,40 +4113,68 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except: await update.message.reply_text(e.get("message", "Click below:"), reply_markup=InlineKeyboardMarkup(kb), disable_web_page_preview=True)
         return
 
-    if text == "👤 Owner":
+    if text in ("👑 Contact Owner", "👤 Owner"):
         cfg = load_config()
+        o1_d = html.escape(cfg.get('owner_display', 'Owner 1'))
+        o1_u = html.escape(cfg.get('owner_username', 'owner'))
+        o2_d = html.escape(cfg.get('owner2_display', 'Admin'))
+        o2_u = html.escape(cfg.get('owner2_username', 'admin'))
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("💬 Contact Owner 1", url=f"https://t.me/{cfg.get('owner_username','')}")],
+            [InlineKeyboardButton("💬 Contact Owner 2", url=f"https://t.me/{cfg.get('owner2_username','')}")],
+        ])
         await reply_message(update, context,
-            f"👑 **OWNERS**\n━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 **Owner 1:** [{cfg.get('owner_display','?')}](https://t.me/{cfg.get('owner_username','?')})\n"
-            f"👤 **Owner 2:** [{cfg.get('owner2_display','?')}](https://t.me/{cfg.get('owner2_username','?')})")
-    elif text == "ℹ️ Bot Help":
+            f"╭───────────────────────╮\n"
+            f"│ 👑 <b>BOT OWNERS</b>\n"
+            f"╰───────────────────────╯\n"
+            f"<blockquote>👤 <b>Owner 1:</b> <a href=\"https://t.me/{o1_u}\">{o1_d}</a>\n"
+            f"🛡️ <b>Owner 2:</b> <a href=\"https://t.me/{o2_u}\">{o2_d}</a></blockquote>\n\n"
+            f"<i>Tap a button below to message directly.</i>",
+            reply_markup=kb, parse_mode="HTML")
+    elif text in ("ℹ️ Help & Guide", "ℹ️ Bot Help"):
         await reply_message(update, context,
-            f"ℹ️ **FEATURES**\n━━━━━━━━━━━━━━━━━━━━━━\n{build_features_list()}\n\n"
-            f"💳 1 credit per search\n"
-            f"🔗 Refer & Earn for free credits\n"
-            f"🎟️ Redeem code for instant credits"
-            f"{powered_by_text()}")
+            f"╭───────────────────────╮\n"
+            f"│ ℹ️ <b>HELP &amp; MODULES GUIDE</b>\n"
+            f"╰───────────────────────╯\n"
+            f"<b>Available Modules:</b>\n"
+            f"<blockquote>{html.escape(build_features_list())}</blockquote>\n\n"
+            f"<b>Credits &amp; Access:</b>\n"
+            f"<blockquote>💳 <b>Cost:</b> 1 credit per successful lookup\n"
+            f"🛡️ <b>Guarantee:</b> 0 credit charged on errors / no data\n"
+            f"🔗 <b>Refer &amp; Earn:</b> Free credits for every referral\n"
+            f"🎟️ <b>Redeem Code:</b> Instant bonus credits\n"
+            f"❌ <b>Cancel:</b> Type <code>/cancel</code> anytime</blockquote>"
+            f"{powered_by_html(prefix=chr(10)*2)}",
+            parse_mode="HTML")
     elif text == "👤 My Account":
-        s = "Permanent ✅" if is_user_approved(uid) else "Credit"
-        if is_admin(uid): s = "👑 Admin"
+        s = "✅ Approved (Unlimited)" if is_user_approved(uid) else "💳 Credit-Based"
+        if is_admin(uid): s = "👑 Administrator"
         if uid in load_blocked(): s = "🚫 Blocked"
         gm = load_global_mode()
-        if gm.get("everyone_approved") and s == "Credit": s = "Global 🟢"
+        if gm.get("everyone_approved") and s == "💳 Credit-Based": s = "🟢 Global Free Access"
         a_info = load_approvals().get(str(uid), {}); exp_txt = ""
-        if a_info.get("expires"): exp_txt = f"\n⏰ Expires: `{to_ist_str(a_info['expires'])}`"
+        if a_info.get("expires"): exp_txt = f"\n⏰ <b>Expires:</b> <code>{html.escape(to_ist_str(a_info['expires']))}</code>"
+        elif a_info.get("duration_days", 0) == 0 and a_info.get("approved"): exp_txt = "\n⏰ <b>Validity:</b> Permanent"
         refs_count = len(load_referrals().get(str(uid), []))
         await reply_message(update, context,
-            f"👤 **Account**\n🆔 `{uid}`\n📛 {user.full_name}\n🌐 @{user.username or 'N/A'}\n📊 {s}\n\n"
-            f"🔥 **💳 Credits: `{get_credits(uid)}`** 🔥\n"
-            f"🔗 Referrals: `{refs_count}`{exp_txt}")
-    elif text == "🛠️ Bot Management" and is_admin(uid):
-        await reply_message(update, context, "🛠️ **Admin Panel:**", reply_markup=get_cached_menu(), include_user_tag=False)
+            f"╭───────────────────────╮\n"
+            f"│ 👤 <b>MY ACCOUNT</b>\n"
+            f"╰───────────────────────╯\n"
+            f"<blockquote>🆔 <b>User ID:</b> <code>{uid}</code>\n"
+            f"📛 <b>Name:</b> {html.escape(user.full_name or 'N/A')}\n"
+            f"🌐 <b>Username:</b> @{html.escape(user.username or 'N/A')}\n"
+            f"📊 <b>Status:</b> {s}{exp_txt}\n"
+            f"💰 <b>Credits:</b> <code>{get_credits(uid)}</code>\n"
+            f"🔗 <b>Referrals:</b> <code>{refs_count}</code></blockquote>",
+            parse_mode="HTML")
+    elif text in ("🛠️ Admin Panel", "🛠️ Bot Management") and is_admin(uid):
+        await reply_message(update, context, get_admin_panel_header(), reply_markup=get_cached_menu(), include_user_tag=False)
     elif text == "💣 Call/SMS Bomb":
-        if not perm and ud["bomb_credits"] <= 0:
+        if not perm and get_credits(uid) <= 0:
             await show_approval_required(update); return
         context.user_data["bomb_mode"] = True
-        await reply_message(update, context, "💣 Send 10-digit number:")
-    else: await reply_message(update, context, "⚠️ Select a command first.")
+        await reply_message(update, context, "💣 *CALL / SMS BOMB*\n━━━━━━━━━━━━━━━━━━━━\n🎯 Send a 10-digit target number (or `/cancel`):")
+    else: await reply_message(update, context, "⚠️ *Please select a module from the menu below.*")
 
 # ==================== CHAT MEMBER ====================
 async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
