@@ -34,7 +34,7 @@ DEFAULT_APIS = {
     "tg": "https://dark-info.site/tg/api.php?key=Tg-to+number&num=",
     "aadhar": "https://anurixx-gift-number.vercel.app/api?num=",
     "instagram": "https://viraj-insta-username-to-profile.vercel.app/api/profile?username={}&key=virajapis2026",
-    "gst": "https://viraj-gst-to-info.vercel.app/api/gstin?gstin={}&key=virajapis2026",
+    "gst": "https://gstlookup.hideme.eu.org/?gstNumber={}",
     "pan_to_gst": "https://pantogstlookupapi.onrender.com/api/search?keyword=",
     "ifsc": "https://api.sarkariallupdates.com/api?=ifse&key=30day&ifse=",
     "tower": "https://viraj-number-to-tower-location.vercel.app/api/trace?number={}&key=virajapis2026",
@@ -1541,7 +1541,7 @@ def clean_response_data(data, button=None):
     junk_phrases = [
         "tg id to num", "family-info", "this is demo", "sample data", "abhigyan",
         "viraj", "dark-info.site", "darknetwork.site", "hittadmin", "https://t.me/",
-        "apikey", "api key", "powered by", "buy apis", "ifsc-info", "gst-to-info",
+        "apikey", "api key", "powered by", "buy apis", "ifsc-info", "gst-to-info", "bizft",
     ]
     cleaned = {}
     for k, v in data.items():
@@ -2195,7 +2195,12 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if isinstance(d, dict):
+                if d.get("success") is False or d.get("status") in (False, "error", "fail", "failed"):
+                    msg = str(d.get("message") or d.get("error") or "GST not found.")
+                    await safe_edit_html(loading, f"⚠️ <b>GST not found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>GST not found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
