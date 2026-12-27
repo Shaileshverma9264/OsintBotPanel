@@ -1,4 +1,4 @@
-import io, re, html, zipfile, threading, json, os, time, logging, aiohttp, asyncio, random, string
+import io, re, html, shutil, tempfile, zipfile, threading, json, os, time, logging, aiohttp, asyncio, random, string
 from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 try:
@@ -30,7 +30,7 @@ DEFAULT_APIS = {
     "upi": "https://api.darknetwork.site/index.php?api=api_009cb0&key=key_e610af2e4f885d148740c542de1b00b9&q=",
     "pak": "https://abhigyan-comeback-pak-number-info-a.vercel.app/info?num=",
     "ip": "http://ip-api.com/json/",
-    "family": "https://dark-info.site/familyinfo/api.php?key=JSON-4325&num=",
+    "family": "https://api.darknetwork.site/index.php?api=unknownfamilyinfo&key=family.php&aadhar=",
     "tg": "https://dark-info.site/tg/api.php?key=Tg-to+number&num=",
     "aadhar": "https://anurixx-gift-number.vercel.app/api?num=",
     "instagram": "https://viraj-insta-username-to-profile.vercel.app/api/profile?username={}&key=virajapis2026",
@@ -47,18 +47,23 @@ DEFAULT_PREFIX_MODES = {
     "pak": "as_is", "aadhar": "as_is", "tg": "as_is", "family": "as_is",
 }
 
-DATA_FILE="user_data.json"; BLOCK_FILE="blocked_users.json"; PENDING_FILE="pending_users.json"
-APPROVED_FILE="approved_users.json"; QUERY_LOG_FILE="query_log.json"; CUSTOM_BUTTONS_FILE="custom_buttons.json"
-FORCE_JOIN_FILE="force_join.json"; DM_PERMISSION_FILE="dm_permission.json"; DM_MODE_FILE="dm_mode.json"
-ALL_USERS_FILE="all_users.json"; EXTRA_ADMIN_FILE="extra_admins.json"; HIDDEN_FIELDS_FILE="hidden_fields.json"
-PER_BUTTON_FILE="per_button_settings.json"; STATS_FILE="button_stats.json"; BAN_REASON_FILE="ban_reasons.json"
-USER_NOTES_FILE="user_notes.json"; MAINTENANCE_FILE="maintenance.json"; WELCOME_FILE="welcome.json"
-FLOOD_FILE="flood_control.json"; API_OVERRIDES_FILE="api_overrides.json"; API_BACKUP_FILE="api_backup.json"
-ADMIN_PERMS_FILE="admin_permissions.json"; GROUP_TRACK_FILE="group_tracking.json"; GLOBAL_MODE_FILE="global_mode.json"
-BOMB_APIS_FILE="bomb_apis.json"; HIDDEN_BUTTONS_FILE="hidden_buttons.json"; LINK_BUTTONS_FILE="link_buttons.json"
-PAYMENT_FILE="payment_methods.json"; APPROVALS_FILE="approvals.json"; PAYMENT_VERIFY_FILE="payment_verify.json"
-PREMIUM_PENDING_FILE="premium_pending.json"; CONFIG_FILE="bot_config.json"; PREFIX_MODES_FILE="prefix_modes.json"
-REFERRAL_FILE="referrals.json"; REDEEM_FILE="redeem_codes.json"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.getenv("DATA_DIR", BASE_DIR)
+os.makedirs(DATA_DIR, exist_ok=True)
+def _data_path(name): return os.path.join(DATA_DIR, name)
+
+DATA_FILE=_data_path("user_data.json"); BLOCK_FILE=_data_path("blocked_users.json"); PENDING_FILE=_data_path("pending_users.json")
+APPROVED_FILE=_data_path("approved_users.json"); QUERY_LOG_FILE=_data_path("query_log.json"); CUSTOM_BUTTONS_FILE=_data_path("custom_buttons.json")
+FORCE_JOIN_FILE=_data_path("force_join.json"); DM_PERMISSION_FILE=_data_path("dm_permission.json"); DM_MODE_FILE=_data_path("dm_mode.json")
+ALL_USERS_FILE=_data_path("all_users.json"); EXTRA_ADMIN_FILE=_data_path("extra_admins.json"); HIDDEN_FIELDS_FILE=_data_path("hidden_fields.json")
+PER_BUTTON_FILE=_data_path("per_button_settings.json"); STATS_FILE=_data_path("button_stats.json"); BAN_REASON_FILE=_data_path("ban_reasons.json")
+USER_NOTES_FILE=_data_path("user_notes.json"); MAINTENANCE_FILE=_data_path("maintenance.json"); WELCOME_FILE=_data_path("welcome.json")
+FLOOD_FILE=_data_path("flood_control.json"); API_OVERRIDES_FILE=_data_path("api_overrides.json"); API_BACKUP_FILE=_data_path("api_backup.json")
+ADMIN_PERMS_FILE=_data_path("admin_permissions.json"); GROUP_TRACK_FILE=_data_path("group_tracking.json"); GLOBAL_MODE_FILE=_data_path("global_mode.json")
+BOMB_APIS_FILE=_data_path("bomb_apis.json"); HIDDEN_BUTTONS_FILE=_data_path("hidden_buttons.json"); LINK_BUTTONS_FILE=_data_path("link_buttons.json")
+PAYMENT_FILE=_data_path("payment_methods.json"); APPROVALS_FILE=_data_path("approvals.json"); PAYMENT_VERIFY_FILE=_data_path("payment_verify.json")
+PREMIUM_PENDING_FILE=_data_path("premium_pending.json"); CONFIG_FILE=_data_path("bot_config.json"); PREFIX_MODES_FILE=_data_path("prefix_modes.json")
+REFERRAL_FILE=_data_path("referrals.json"); REDEEM_FILE=_data_path("redeem_codes.json")
 
 RC_CACHE = {}; RC_CACHE_LOCK = threading.Lock(); RC_CACHE_MAX_AGE = 3600
 def cleanup_rc_cache():
@@ -79,25 +84,135 @@ def get_cached_menu():
         _MENU_CACHE = get_bot_management_menu(); _MENU_CACHE_TIME = now
     return _MENU_CACHE
 
-# ==================== FILE CACHE ====================
-_file_cache = {}; _cache_lock = threading.Lock()
+# ==================== FILE CACHE (THREAD-SAFE & AUTO-BACKUP) ====================
+_file_cache = {}; _cache_lock = threading.RLock()
+_CRITICAL_FILES = {
+    DATA_FILE, ALL_USERS_FILE, APPROVALS_FILE, APPROVED_FILE, PENDING_FILE,
+    PREMIUM_PENDING_FILE, REFERRAL_FILE, REDEEM_FILE, CONFIG_FILE, BLOCK_FILE,
+    EXTRA_ADMIN_FILE, ADMIN_PERMS_FILE, QUERY_LOG_FILE,
+}
+
+def _read_json_file(fp):
+    with open(fp, "r", encoding="utf-8") as f:
+        return json.load(f)
+
 def load_json(fp, default):
     with _cache_lock:
-        if fp in _file_cache: return _file_cache[fp]
-    if os.path.exists(fp):
+        if fp in _file_cache:
+            return _file_cache[fp]
+        bak = fp + ".bak"
+        if os.path.exists(fp):
+            try:
+                data = _read_json_file(fp)
+                _file_cache[fp] = data
+                return data
+            except Exception as e:
+                logger.error(f"load_json corrupt {fp}: {e}")
+                try:
+                    corrupt_fp = f"{fp}.corrupt.{int(time.time())}"
+                    shutil.copy2(fp, corrupt_fp)
+                    logger.warning(f"Backed up corrupt file to {corrupt_fp}")
+                except Exception:
+                    pass
+                if os.path.exists(bak):
+                    try:
+                        data = _read_json_file(bak)
+                        _file_cache[fp] = data
+                        logger.warning(f"Recovered {fp} from backup {bak}")
+                        save_json(fp, data, update_backup=False)
+                        return data
+                    except Exception as be:
+                        logger.error(f"Backup recovery failed for {fp}: {be}")
+                return default
+        if os.path.exists(bak):
+            try:
+                data = _read_json_file(bak)
+                _file_cache[fp] = data
+                logger.warning(f"Restored missing {fp} from backup {bak}")
+                save_json(fp, data, update_backup=False)
+                return data
+            except Exception as be:
+                logger.error(f"Backup restore failed for {fp}: {be}")
+        return default
+
+def save_json(fp, data, update_backup=True):
+    with _cache_lock:
+        _file_cache[fp] = data
+        parent = os.path.dirname(os.path.abspath(fp))
+        os.makedirs(parent, exist_ok=True)
+        tmp_path = None
         try:
-            with open(fp, "r", encoding="utf-8") as f: data = json.load(f)
-            with _cache_lock: _file_cache[fp] = data
-            return data
-        except Exception as e: logger.warning(f"load_json {fp}: {e}"); return default
-    return default
-def save_json(fp, data):
-    with _cache_lock: _file_cache[fp] = data
-    try:
-        tmp = fp + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, fp)
-    except Exception as e: logger.error(f"save_json {fp}: {e}")
+            payload = json.dumps(data, indent=2, ensure_ascii=False)
+            if update_backup and fp in _CRITICAL_FILES and os.path.exists(fp):
+                bak = fp + ".bak"
+                try:
+                    # Only refresh .bak when existing file is valid JSON
+                    if os.path.getsize(fp) > 2:
+                        _read_json_file(fp)
+                        shutil.copy2(fp, bak)
+                except Exception:
+                    pass
+            fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=".tmp_", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, fp)
+            tmp_path = None
+        except Exception as e:
+            logger.error(f"save_json {fp}: {e}")
+            if tmp_path and os.path.exists(tmp_path):
+                try: os.remove(tmp_path)
+                except Exception: pass
+
+def sync_all_users():
+    """Ensure every user known in user_data / approvals / approved / pending / logs exists in all_users.json."""
+    with _cache_lock:
+        users = load_all_users()
+        changed = False
+        now_iso = now_ist().isoformat()
+
+        def _ensure(uid_str, name=None, username=None, first_seen=None):
+            nonlocal changed
+            if not uid_str or not str(uid_str).isdigit():
+                return
+            k = str(uid_str)
+            if k not in users or not isinstance(users[k], dict):
+                users[k] = {
+                    "name": name or "Unknown",
+                    "last_name": "",
+                    "username": username or "N/A",
+                    "full_name": name or "Unknown",
+                    "chat_id": int(k),
+                    "first_seen": first_seen or now_iso,
+                    "last_seen": first_seen or now_iso,
+                }
+                changed = True
+            else:
+                if (not users[k].get("full_name") or users[k].get("full_name") == "Unknown") and name and name != "Unknown":
+                    users[k]["full_name"] = name
+                    users[k]["name"] = name
+                    changed = True
+                if (not users[k].get("username") or users[k].get("username") == "N/A") and username and username not in ("N/A", "NoUsername"):
+                    users[k]["username"] = username
+                    changed = True
+
+        for uid_str, info in list(load_data().items()):
+            if isinstance(info, dict):
+                _ensure(uid_str, info.get("name"), info.get("username"), info.get("signup_at"))
+        for uid_str, info in list(load_approvals().items()):
+            if isinstance(info, dict):
+                _ensure(uid_str, None, None, info.get("approved_at"))
+        for uid in list(load_approved()):
+            _ensure(str(uid))
+        for uid in list(load_pending()):
+            _ensure(str(uid))
+        for uid_str, info in list(load_premium_pending().items()):
+            if isinstance(info, dict):
+                _ensure(uid_str, info.get("full_name"), info.get("username"), info.get("requested_at"))
+        if changed:
+            save_all_users(users)
+        return users
 
 def load_data(): return load_json(DATA_FILE, {})
 def save_data(d): save_json(DATA_FILE, d)
@@ -273,6 +388,12 @@ def set_approval(user_id, days=30):
     p = load_pending(); p.discard(int(user_id)); save_pending(p)
     remove_premium_pending(user_id)
 
+def _parse_iso_ist(iso_str):
+    dt = datetime.fromisoformat(iso_str)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=IST)
+    return dt.astimezone(IST)
+
 def is_user_approved(user_id):
     uid = str(user_id); a = load_approvals()
     if uid in a:
@@ -281,11 +402,12 @@ def is_user_approved(user_id):
         exp = info.get("expires")
         if exp:
             try:
-                if now_ist() >= datetime.fromisoformat(exp):
+                if now_ist() >= _parse_iso_ist(exp):
                     info["approved"] = False; save_approvals(a)
                     ap = load_approved(); ap.discard(int(user_id)); save_approved(ap)
                     return False
-            except: pass
+            except Exception as e:
+                logger.warning(f"is_user_approved date parse {uid}: {e}")
         return True
     return int(user_id) in load_approved()
 
@@ -296,12 +418,19 @@ def remove_approval(user_id):
 def cleanup_expired_approvals():
     a = load_approvals(); ap = load_approved(); removed = 0
     for uid, info in list(a.items()):
+        if not info.get("approved"):
+            continue
         exp = info.get("expires")
         if exp:
             try:
-                if now_ist() >= datetime.fromisoformat(exp): a.pop(uid, None); ap.discard(int(uid)); removed += 1
-            except: pass
-    if removed: save_approvals(a); save_approved(ap)
+                if now_ist() >= _parse_iso_ist(exp):
+                    info["approved"] = False
+                    ap.discard(int(uid))
+                    removed += 1
+            except Exception as e:
+                logger.warning(f"cleanup_expired_approvals date parse {uid}: {e}")
+    if removed:
+        save_approvals(a); save_approved(ap)
     return removed
 
 def add_credits_all(amount):
@@ -617,7 +746,7 @@ DEFAULT_PROMPTS = {
         "✍️ _Send now (or type /cancel):_"
     ),
     "vehicle2": (
-        "🔎 *ADVANCED OSINT SEARCH*\n"
+        "🔍 *OSINT SEARCH*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "🎯 *Input:* Phone, Email, Username, or Query\n"
         "📝 *Examples:* `919950076249` • `9950076249` • `user@mail.com`\n"
@@ -656,8 +785,8 @@ DEFAULT_PROMPTS = {
     "family": (
         "👨‍👩‍👧 *FAMILY INFO*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "🎯 *Input:* Numeric Family ID\n"
-        "📝 *Example:* `657559107999`\n\n"
+        "🎯 *Input:* 12-digit Aadhaar Number\n"
+        "📝 *Example:* `307049535312`\n\n"
         "✍️ _Send now (or type /cancel):_"
     ),
     "instagram": (
@@ -711,7 +840,7 @@ def set_button_prompt(b, p): d = load_per_button(); d.setdefault("prompts", {})[
 def is_admin(user_id): return user_id in ADMIN_IDS or user_id in load_extra_admins()
 def build_api_url(t, inp):
     enc = quote(str(inp).strip(), safe="@._-:")
-    for ph in ("{}", "{input}", "{phone}", "{ifsc}", "{pan}", "{upi}", "{rc}", "{vehicle}", "{query}", "{q}", "{keyword}", "{gst}"):
+    for ph in ("{}", "{input}", "{phone}", "{aadhar}", "{aadhaar}", "{ifsc}", "{pan}", "{upi}", "{rc}", "{vehicle}", "{query}", "{q}", "{keyword}", "{gst}"):
         if ph in t:
             return t.replace(ph, enc)
     tr = t.rstrip()
@@ -720,10 +849,22 @@ def build_api_url(t, inp):
     return t
 
 def track_user(user):
-    users = load_all_users(); uid = str(user.id); is_new = uid not in users
-    users[uid] = {"name": user.first_name or "", "last_name": user.last_name or "", "username": user.username or "N/A", "full_name": user.full_name, "chat_id": user.id, "first_seen": users.get(uid, {}).get("first_seen", now_ist().isoformat()), "last_seen": now_ist().isoformat()}
-    save_all_users(users)
-    if is_new: apply_global_credit_to_new_user(user.id)
+    with _cache_lock:
+        users = load_all_users(); uid = str(user.id); is_new = uid not in users
+        old = users.get(uid, {}) if isinstance(users.get(uid), dict) else {}
+        now_iso = now_ist().isoformat()
+        users[uid] = {
+            "name": user.first_name or old.get("name") or "",
+            "last_name": user.last_name or old.get("last_name") or "",
+            "username": user.username or old.get("username") or "N/A",
+            "full_name": user.full_name or old.get("full_name") or "Unknown",
+            "chat_id": user.id,
+            "first_seen": old.get("first_seen", now_iso),
+            "last_seen": now_iso,
+        }
+        save_all_users(users)
+    if is_new:
+        apply_global_credit_to_new_user(user.id)
 
 def get_user_data(user_id, name=None):
     data = load_data(); uid = str(user_id)
@@ -885,7 +1026,7 @@ def build_features_list():
     features_map = {
         "📱 Phone Lookup": "📱 Phone Lookup",
         "⚡ Hi-Tek Lookup": "⚡ Hi-Tek Lookup",
-        "🔎 Advanced OSINT": "🔎 Advanced OSINT",
+        "🔍 Osint Search": "🔍 Osint Search",
         "📡 Call Tower": "📡 Call Tower",
         "🆔 Aadhaar Info": "🆔 Aadhaar Info",
         "💳 PAN Card Info": "💳 PAN Card Info",
@@ -904,7 +1045,7 @@ def build_features_list():
     }
     legacy_hidden_map = {
         "⚡ Hi-Tek Lookup": "📱 Hi Tek",
-        "🔎 Advanced OSINT": "Advanced Osint Search",
+        "🔍 Osint Search": "Advanced Osint Search",
         "📡 Call Tower": "📡 Call Tower Lookup",
         "🆔 Aadhaar Info": "🆔 Aadhar",
         "💳 PAN Card Info": "💳 PAN Lookup",
@@ -984,7 +1125,7 @@ def build_main_buttons(user_id):
     hidden = load_hidden_buttons()
     buttons = [
         ["📱 Phone Lookup", "⚡ Hi-Tek Lookup"],
-        ["🔎 Advanced OSINT", "📡 Call Tower"],
+        ["🔍 Osint Search", "📡 Call Tower"],
         ["🆔 Aadhaar Info", "💳 PAN Card Info"],
         ["🏦 IFSC Lookup", "💸 UPI Info"],
         ["🏢 GST Info", "🧾 PAN to GST"],
@@ -1017,7 +1158,7 @@ def get_keyboard(user_id): return get_user_keyboard(user_id)
 BUTTON_LOOKUP_MAP = {
     "📱 Phone Lookup": "phone",
     "⚡ Hi-Tek Lookup": "hi_tek",
-    "🔎 Advanced OSINT": "vehicle2",
+    "🔍 Osint Search": "vehicle2",
     "📡 Call Tower": "tower",
     "🆔 Aadhaar Info": "aadhar",
     "💳 PAN Card Info": "pan",
@@ -1035,6 +1176,8 @@ BUTTON_LOOKUP_MAP = {
 }
 BUTTON_LOOKUP_ALIASES = {
     # Legacy cached keyboard compatibility
+    "🔎 Advanced OSINT": "vehicle2",
+    "Osint Search": "vehicle2",
     "📱 Hi Tek": "hi_tek",
     "🆔 Aadhar": "aadhar",
     "💳 PAN Lookup": "pan",
@@ -1791,7 +1934,7 @@ async def perform_lookup(update, context, lookup_type, input_text):
 
         elif lookup_type == "vehicle2":
             q = input_text.strip()
-            display_query = q; title = "ADVANCED OSINT SEARCH"; emoji = "🔎"
+            display_query = q; title = "OSINT SEARCH"; emoji = "🔍"
             if not q:
                 await safe_edit_html(loading, "❌ <b>Invalid query.</b>\n\nSend a phone number, email, username, or query (e.g. <code>919950076249</code>).")
                 return
@@ -1926,10 +2069,10 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 return
 
         elif lookup_type == "family":
-            c = input_text.strip()
-            display_query = c; title = "FAMILY INFO"; emoji = "👨‍👩‍👧"
-            if not c.isdigit():
-                await safe_edit_html(loading, "❌ <b>Invalid Family ID.</b>\n\nSend a numeric Family ID.")
+            c = re.sub(r'[^0-9]', '', input_text.strip())
+            display_query = c or input_text.strip(); title = "FAMILY INFO"; emoji = "👨‍👩‍👧"
+            if not c or len(c) < 8:
+                await safe_edit_html(loading, "❌ <b>Invalid Aadhaar / Family ID.</b>\n\nSend a valid 12-digit Aadhaar number (e.g. <code>307049535312</code>).")
                 return
             r = await async_fetch(build_api_url(get_api_url('family'), c), timeout=25)
             d, err = _safe_parse_json(r)
@@ -1939,7 +2082,7 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
-                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                await safe_edit_html(loading, f"⚠️ <b>No family data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
                 return
 
         elif lookup_type == "upi":
@@ -2236,7 +2379,7 @@ async def perform_lookup(update, context, lookup_type, input_text):
     )
 
     if len(card_html) > 3950:
-        rep_name = "advanced_osint_search" if lookup_type == "vehicle2" else lookup_type
+        rep_name = "osint_search" if lookup_type == "vehicle2" else lookup_type
         plain_rep = format_data_plain_text(d, title=title, query=display_query)
         fd = io.BytesIO(plain_rep.encode('utf-8'))
         fd.name = f"{rep_name}_{re.sub(r'[^A-Za-z0-9]+', '_', str(display_query))[:20]}.txt"
@@ -2583,14 +2726,14 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(f"✅ Sent `{len(active)}`.", reply_markup=get_back_keyboard())
         else: await q.edit_message_text(txt, parse_mode="Markdown", reply_markup=get_back_keyboard())
     elif data == "admin_all_users":
-        users = load_all_users()
+        users = sync_all_users()
         if not users: await q.edit_message_text("📭 No users.", reply_markup=get_back_keyboard()); return
         kb = [[InlineKeyboardButton("👁️ Show List (In-Bot)", callback_data="admin_users_show:0")],
               [InlineKeyboardButton("📥 Download Full List (.txt)", callback_data="admin_users_download")],
               [InlineKeyboardButton("🔙 Return", callback_data="admin_back")]]
         await q.edit_message_text(f"👥 **ALL USERS**\n━━━━━━━━━━━━━━━━━━━━━━\n\n📊 Total: `{len(users)}`\n\nChoose:", reply_markup=InlineKeyboardMarkup(kb))
     elif data == "admin_users_download":
-        users = load_all_users()
+        users = sync_all_users()
         if not users: await q.edit_message_text("📭 None.", reply_markup=get_back_keyboard()); return
         txt = "========== ALL USERS ==========\n" + f"Generated: {now_ist().strftime('%d-%m-%Y %I:%M:%S %p IST')}\nTotal: {len(users)}\n================================\n\n"
         approved = load_approved(); pending = load_pending(); blocked = load_blocked(); admins = load_extra_admins(); data_db = load_data(); approvals = load_approvals()
@@ -2605,7 +2748,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_document(document=fd, caption=f"👥 `{len(users)}` users", parse_mode="Markdown")
         await q.edit_message_text(f"✅ Downloaded `{len(users)}`.", reply_markup=get_back_keyboard())
     elif data.startswith("admin_users_show:"):
-        page = int(data.split(":")[1]); users = load_all_users()
+        page = int(data.split(":")[1]); users = sync_all_users()
         if not users: await q.edit_message_text("📭 None.", reply_markup=get_back_keyboard()); return
         ul = list(users.items()); ul.sort(key=lambda x: x[1].get("first_seen", ""), reverse=True)
         PER_PAGE = 6; total = max(1, (len(ul) + PER_PAGE - 1) // PER_PAGE)
@@ -4200,8 +4343,9 @@ async def post_init(application: Application):
         BotCommand("addcredits", "Admin: Add credits"),
         BotCommand("removecredits", "Admin: Remove credits"),
     ])
+    sync_all_users()
     await get_aio_session(); asyncio.create_task(approval_cleanup_loop())
-    logger.info("✅ Leak Detector Bot initialized")
+    logger.info(f"✅ Leak Detector Bot initialized (DATA_DIR={DATA_DIR}, users={len(load_all_users())})")
 
 async def post_shutdown(application: Application): await close_aio_session()
 
