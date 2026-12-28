@@ -4326,7 +4326,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🎟️ <b>Redeem Code:</b> Instant bonus credits\n"
             f"❌ <b>Cancel:</b> Type <code>/cancel</code> anytime</blockquote>"
             f"{powered_by_html(prefix=chr(10)*2)}",
-            parse_mode="HTML")
+            reply_markup=get_keyboard(uid), parse_mode="HTML")
     elif text == "👤 My Account":
         s = "✅ Approved (Unlimited)" if is_user_approved(uid) else "💳 Credit-Based"
         if is_admin(uid): s = "👑 Administrator"
@@ -4347,7 +4347,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📊 <b>Status:</b> {s}{exp_txt}\n"
             f"💰 <b>Credits:</b> <code>{get_credits(uid)}</code>\n"
             f"🔗 <b>Referrals:</b> <code>{refs_count}</code></blockquote>",
-            parse_mode="HTML")
+            reply_markup=get_keyboard(uid), parse_mode="HTML")
     elif text in ("🛠️ Admin Panel", "🛠️ Bot Management") and is_admin(uid):
         await reply_message(update, context, get_admin_panel_header(), reply_markup=get_cached_menu(), include_user_tag=False)
     elif text == "💣 Call/SMS Bomb":
@@ -4355,7 +4355,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await show_approval_required(update); return
         context.user_data["bomb_mode"] = True
         await reply_message(update, context, "💣 *CALL / SMS BOMB*\n━━━━━━━━━━━━━━━━━━━━\n🎯 Send a 10-digit target number (or `/cancel`):")
-    else: await reply_message(update, context, "⚠️ *Please select a module from the menu below.*")
+    else:
+        await reply_message(update, context, "⚠️ *Please select a module from the menu below.*", reply_markup=get_keyboard(uid))
 
 # ==================== CHAT MEMBER ====================
 async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4377,13 +4378,25 @@ async def approval_cleanup_loop():
 
 async def post_init(application: Application):
     await application.bot.set_my_commands([
-        BotCommand("start", "Launch bot"),
+        BotCommand("start", "Launch bot & refresh menu"),
+        BotCommand("menu", "Refresh keyboard buttons"),
         BotCommand("addcredits", "Admin: Add credits"),
         BotCommand("removecredits", "Admin: Remove credits"),
     ])
     sync_all_users()
     await get_aio_session(); asyncio.create_task(approval_cleanup_loop())
-    logger.info(f"✅ Leak Detector Bot initialized (DATA_DIR={DATA_DIR}, users={len(load_all_users())})")
+    flat_btns = [b for row in build_main_buttons(0) for b in row]
+    hidden_btns = sorted(load_hidden_buttons())
+    logger.info(
+        f"✅ Leak Detector Bot initialized (DATA_DIR={DATA_DIR}, users={len(load_all_users())}, "
+        f"menu_buttons={len(flat_btns)}, aadhar_to_pan={'🔄 Aadhar To Pan' in flat_btns}, hidden={hidden_btns})"
+    )
+
+async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user; uid = user.id
+    clear_user_pending_actions(context)
+    track_user(user); track_group(update.effective_chat)
+    await reply_message(update, context, "📋 *Menu refreshed!* Select any module below:", reply_markup=get_keyboard(uid))
 
 async def post_shutdown(application: Application): await close_aio_session()
 
@@ -4443,6 +4456,7 @@ def main():
     threading.Thread(target=run_flask, daemon=True, name="flask").start()
     application = (Application.builder().token(BOT_TOKEN).post_init(post_init).post_shutdown(post_shutdown).concurrent_updates(True).build())
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("menu", menu_command))
     application.add_handler(CommandHandler("addcredits", addcredits_command))
     application.add_handler(CommandHandler("removecredits", removecredits_command))
     application.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
