@@ -1053,15 +1053,73 @@ def _normalize_fj_link(raw_link):
         link = "https://t.me/" + link[1:]
     return link
 
+def _extract_member_status(member):
+    if member is None:
+        return "none"
+    raw = getattr(member, "status", "")
+    val = getattr(raw, "value", raw)
+    return str(val).strip().lower().split(".")[-1]
+
 def _is_chat_member_joined(member):
     if member is None:
         return False
-    st = str(getattr(member, "status", "")).lower().split(".")[-1]
+    st = _extract_member_status(member)
     if st in ("member", "administrator", "creator"):
         return True
     if st == "restricted":
         return bool(getattr(member, "is_member", False))
     return False
+
+def _link_public_slug(link):
+    s = _normalize_fj_link(link)
+    m = re.match(r'^https?://(?:t|telegram)\.me/([^/?#]+)', s, re.IGNORECASE)
+    if not m:
+        return None
+    slug = m.group(1).strip()
+    if slug.startswith("+") or slug.lower() in ("joinchat", "c", "s", "addlist"):
+        return None
+    return slug.lower()
+
+async def _diagnose_fj_channel(bot, ch, test_user_id=None):
+    raw_cid = ch.get("chat_id", "")
+    link = _normalize_fj_link(ch.get("link", ""))
+    lines = [
+        f"• <b>{html.escape(str(ch.get('name', 'Channel')))}</b>",
+        f"  🆔 <code>{html.escape(str(raw_cid))}</code>",
+        f"  🔗 {html.escape(link)}",
+    ]
+    m_bot, resolved_cid, err = await _resolve_and_check_member(bot, raw_cid, bot.id)
+    if err is not None:
+        lines.append(f"  ❌ Bot check error: <i>{html.escape(str(err)[:120])}</i>")
+    else:
+        bst = _extract_member_status(m_bot)
+        if bst in ("administrator", "creator"):
+            lines.append(f"  ✅ Bot status: <code>{html.escape(bst)}</code>")
+        else:
+            lines.append(f"  ⚠️ Bot status: <code>{html.escape(bst)}</code> (Make Admin!)")
+        try:
+            chat = await bot.get_chat(resolved_cid)
+            title = getattr(chat, "title", "") or ""
+            uname = getattr(chat, "username", "") or ""
+            real_id = getattr(chat, "id", resolved_cid)
+            extra = f" (@{html.escape(uname)})" if uname else ""
+            lines.append(f"  📢 Actual chat: <b>{html.escape(title)}</b>{extra} [<code>{html.escape(str(real_id))}</code>]")
+            slug = _link_public_slug(link)
+            if slug and uname and slug != uname.lower():
+                lines.append(f"  🚨 <b>MISMATCH!</b> Link points to <code>@{html.escape(slug)}</code> but Chat ID is <code>@{html.escape(uname)}</code>!")
+        except Exception as ce:
+            lines.append(f"  ⚠️ get_chat error: <i>{html.escape(str(ce)[:100])}</i>")
+    if test_user_id is not None:
+        m_u, _, u_err = await _resolve_and_check_member(bot, raw_cid, test_user_id)
+        if u_err is not None:
+            lines.append(f"  ❌ User <code>{test_user_id}</code> error: <i>{html.escape(str(u_err)[:120])}</i>")
+        else:
+            ust = _extract_member_status(m_u)
+            is_mem = getattr(m_u, "is_member", None)
+            joined = _is_chat_member_joined(m_u)
+            mem_info = f", is_member={is_mem}" if is_mem is not None else ""
+            lines.append(f"  {'✅' if joined else '❌'} User <code>{test_user_id}</code>: <code>{html.escape(ust)}</code>{mem_info}")
+    return "\n".join(lines)
 
 async def check_force_join_detailed(user_id, context):
     joins = load_force_joins()
@@ -1082,6 +1140,9 @@ async def check_force_join_detailed(user_id, context):
             ch["chat_id"] = resolved_cid
             updated = True
         if not _is_chat_member_joined(m):
+            ust = _extract_member_status(m)
+            is_mem = getattr(m, "is_member", None)
+            logger.info(f"force_join user not joined | channel={ch.get('name')} | chat_id={resolved_cid} | user={user_id} | status={ust} | is_member={is_mem}")
             missing.append(ch)
     if updated:
         save_force_joins(joins)
@@ -3612,21 +3673,10 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         js = load_force_joins()
         if not js: await q.edit_message_text("📭 None.", reply_markup=get_back_keyboard()); return
         lines = ["📋 <b>FORCE JOIN CHANNELS</b>", "━━━━━━━━━━━━━━━━━━━━", ""]
-        bot_id = context.bot.id
         for i, j in enumerate(js, 1):
-            nm = html.escape(str(j.get("name", "Channel")))
-            cid = j.get("chat_id", "")
-            lnk = html.escape(str(j.get("link", "")))
-            m, resolved_cid, err = await _resolve_and_check_member(context.bot, cid, bot_id)
-            if err is not None:
-                st = f"❌ <i>Error: {html.escape(str(err)[:80])}</i>"
-            else:
-                st_raw = str(getattr(m, "status", "")).lower().split(".")[-1]
-                if st_raw in ("administrator", "creator"):
-                    st = "✅ Bot is Admin"
-                else:
-                    st = f"⚠️ Bot is <code>{html.escape(st_raw)}</code> (Make Admin!)"
-            lines.append(f"<b>{i}. {nm}</b>\n   🆔 <code>{html.escape(str(cid))}</code>\n   🔗 {lnk}\n   {st}\n")
+            lines.append(f"<b>#{i}</b>\n" + await _diagnose_fj_channel(context.bot, j))
+            lines.append("")
+        lines.append("💡 <i>Tip: Use <code>/fjdebug &lt;user_id&gt;</code> to check a specific user's live status.</i>")
         await safe_edit_html(q.message, "\n".join(lines)[:4000], reply_markup=get_back_keyboard())
     elif data == "admin_grant_dm":
         context.user_data["admin_action"] = "grant_dm"
@@ -3765,7 +3815,11 @@ async def verify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if missing:
         names = ", ".join(str(ch.get("name", "Channel")) for ch in missing[:4])
-        await q.answer(f"❌ Please join first:\n{names}", show_alert=True)
+        await q.answer(
+            f"❌ Join first: {names}\n"
+            f"Make sure you joined with THIS account (ID: {uid}) and approved if private request.",
+            show_alert=True,
+        )
         try:
             await q.edit_message_reply_markup(reply_markup=force_join_keyboard(missing))
         except Exception:
@@ -4485,7 +4539,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             else:
                 cid = resolved_cid
-                st_raw = str(getattr(m, "status", "")).lower().split(".")[-1]
+                st_raw = _extract_member_status(m)
                 if st_raw in ("administrator", "creator"):
                     status_note = "\n\n✅ <b>Verified:</b> Bot is Admin in this channel/group!"
                 else:
@@ -4493,6 +4547,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         f"\n\n⚠️ <b>Warning:</b> Bot status is <code>{html.escape(st_raw)}</code> (not Admin).\n"
                         f"👉 Please promote the bot to <b>Admin</b>, otherwise verification will fail!"
                     )
+                try:
+                    chat = await context.bot.get_chat(cid)
+                    if getattr(chat, "id", None) is not None:
+                        cid = chat.id
+                    title = getattr(chat, "title", "") or ""
+                    uname = getattr(chat, "username", "") or ""
+                    if title:
+                        extra = f" (@{html.escape(uname)})" if uname else ""
+                        status_note += f"\n📢 <b>Actual Chat:</b> {html.escape(title)}{extra}"
+                    slug = _link_public_slug(link)
+                    if slug and uname and slug != uname.lower():
+                        status_note += (
+                            f"\n\n🚨 <b>MISMATCH WARNING!</b>\n"
+                            f"Link points to <code>@{html.escape(slug)}</code>, but Chat ID is <code>@{html.escape(uname)}</code>!\n"
+                            f"Users will join the wrong channel and Verify will fail."
+                        )
+                except Exception:
+                    pass
             js = load_force_joins()
             # Update existing entry with same chat_id instead of duplicating
             replaced = False
@@ -4696,6 +4768,23 @@ async def addcredits_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await reply_message(update, context, f"✅ +`{a}` → `{t}`. Balance: `{get_credits(t)}`")
     except: await reply_message(update, context, "❌ Invalid input.")
 
+async def fjdebug_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_admin(uid):
+        return
+    js = load_force_joins()
+    if not js:
+        await safe_reply_html(update, "📭 <b>No Force Join channels configured.</b>")
+        return
+    test_uid = int(context.args[0]) if (context.args and context.args[0].isdigit()) else None
+    lines = ["🩺 <b>FORCE JOIN DIAGNOSTICS</b>", "━━━━━━━━━━━━━━━━━━━━", ""]
+    for i, ch in enumerate(js, 1):
+        lines.append(f"<b>#{i}</b>\n" + await _diagnose_fj_channel(context.bot, ch, test_user_id=test_uid))
+        lines.append("")
+    if test_uid is None:
+        lines.append("<i>Usage: <code>/fjdebug &lt;user_id&gt;</code> to check a user's exact status.</i>")
+    await safe_reply_html(update, "\n".join(lines)[:4000])
+
 async def removecredits_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if not is_admin(uid): return
@@ -4733,6 +4822,7 @@ def main():
     application = (Application.builder().token(BOT_TOKEN).post_init(post_init).post_shutdown(post_shutdown).concurrent_updates(True).build())
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("menu", menu_command))
+    application.add_handler(CommandHandler("fjdebug", fjdebug_command))
     application.add_handler(CommandHandler("addcredits", addcredits_command))
     application.add_handler(CommandHandler("removecredits", removecredits_command))
     application.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
