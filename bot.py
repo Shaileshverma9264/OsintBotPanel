@@ -1045,6 +1045,14 @@ async def _resolve_and_check_member(bot, chat_id, user_id):
                 pass
         return None, cid, e
 
+def _normalize_fj_link(raw_link):
+    link = str(raw_link or "").strip()
+    if link.startswith(("t.me/", "telegram.me/")):
+        link = "https://" + link
+    elif link.startswith("@") and len(link) > 1:
+        link = "https://t.me/" + link[1:]
+    return link
+
 def _is_chat_member_joined(member):
     if member is None:
         return False
@@ -1052,7 +1060,7 @@ def _is_chat_member_joined(member):
     if st in ("member", "administrator", "creator"):
         return True
     if st == "restricted":
-        return bool(getattr(member, "is_member", True))
+        return bool(getattr(member, "is_member", False))
     return False
 
 async def check_force_join_detailed(user_id, context):
@@ -1088,12 +1096,70 @@ def force_join_keyboard(channels=None):
     items = channels if channels is not None else load_force_joins()
     kb = []
     for ch in items:
-        link = str(ch.get("link", "")).strip()
-        name = str(ch.get("name", "Channel")).strip()
+        link = _normalize_fj_link(ch.get("link", ""))
+        name = str(ch.get("name", "Channel")).strip() or "Channel"
         if link.startswith(("http://", "https://", "tg://")):
             kb.append([InlineKeyboardButton(f"➡️ Join {name}", url=link)])
     kb.append([InlineKeyboardButton("✅ Verify", callback_data="verify_join")])
     return InlineKeyboardMarkup(kb)
+
+async def enforce_force_join_message(update, context, heading="Verification Required!"):
+    user = update.effective_user
+    if not user or is_admin(user.id):
+        return True
+    fj_ok, fj_missing, fj_errors = await check_force_join_detailed(user.id, context)
+    if fj_ok:
+        return True
+    clear_user_pending_actions(context)
+    if fj_missing:
+        names = "\n".join(f"• <b>{html.escape(str(ch.get('name', 'Channel')))}</b>" for ch in fj_missing)
+        txt = (
+            f"⚠️ <b>{html.escape(heading)}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Please join the required channel(s) below to continue:\n\n"
+            f"{names}\n\n"
+            f"👇 <i>After joining, tap <b>✅ Verify</b>.</i>"
+        )
+        await safe_reply_html(update, txt, reply_markup=force_join_keyboard(fj_missing))
+    else:
+        if fj_errors:
+            await _notify_admins_fj_error(context, fj_errors)
+        await safe_reply_html(
+            update,
+            "⚠️ <b>Unable to verify channel membership right now.</b>\n"
+            "<i>Admin has been notified — please try again shortly.</i>"
+        )
+    return False
+
+async def enforce_force_join_callback(q, context):
+    uid = q.from_user.id
+    if is_admin(uid):
+        return True
+    fj_ok, fj_missing, fj_errors = await check_force_join_detailed(uid, context)
+    if fj_ok:
+        return True
+    clear_user_pending_actions(context)
+    if fj_missing:
+        names = ", ".join(str(ch.get("name", "Channel")) for ch in fj_missing[:4])
+        await q.answer(f"❌ Please join first:\n{names}", show_alert=True)
+        try:
+            await context.bot.send_message(
+                chat_id=q.message.chat_id,
+                text=(
+                    "⚠️ <b>Join Required!</b>\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    "You left the required channel(s). Rejoin below and tap <b>✅ Verify</b>:"
+                ),
+                parse_mode="HTML",
+                reply_markup=force_join_keyboard(fj_missing),
+            )
+        except Exception:
+            pass
+    else:
+        if fj_errors:
+            await _notify_admins_fj_error(context, fj_errors)
+        await q.answer("⚠️ Could not verify channel membership right now. Admin has been notified.", show_alert=True)
+    return False
 
 def build_features_list():
     hidden = load_hidden_buttons()
@@ -1585,8 +1651,29 @@ async def bomb_loop(update, context, phone, message):
     user_id = update.effective_user.id
     apis = get_all_bomb_apis(); total_apis = len(apis)
     total_success = 0; total_fail = 0; iteration = 0; start_time = datetime.now()
+    last_fj_check = 0.0
+    stopped_by_fj = False
     while True:
         if context.user_data.get("stop_bomb", False): break
+        now_ts = time.time()
+        if not is_admin(user_id) and (now_ts - last_fj_check >= 15.0):
+            last_fj_check = now_ts
+            fj_ok, fj_missing, fj_errors = await check_force_join_detailed(user_id, context)
+            if not fj_ok:
+                stopped_by_fj = True
+                if fj_missing:
+                    try:
+                        await context.bot.send_message(
+                            chat_id=user_id,
+                            text="⚠️ <b>Bomb stopped!</b>\nYou left the required channel(s). Please rejoin and tap <b>✅ Verify</b>.",
+                            parse_mode="HTML",
+                            reply_markup=force_join_keyboard(fj_missing),
+                        )
+                    except Exception:
+                        pass
+                elif fj_errors:
+                    await _notify_admins_fj_error(context, fj_errors)
+                break
         iteration += 1
         results = await asyncio.gather(*[send_one_bomb(api, phone) for api in apis], return_exceptions=True)
         success = sum(1 for r in results if r is True); failed = total_apis - success
@@ -1595,8 +1682,9 @@ async def bomb_loop(update, context, phone, message):
         try: await message.edit_text(f"💣 **BOMB LIVE** 💣\n━━━━━━━━━━━━━━━━━━━━━━\n📞 `{phone}`\n⏱️ `{elapsed}s` | 🔄 `#{iteration}`\n✅ `{success}/{total_apis}` | ❌ `{failed}`\n📊 Total ✅ `{total_success}` | ❌ `{total_fail}`\n━━━━━━━━━━━━━━━━━━━━━━\n⏳ Press **🛑 Stop Bomb**", parse_mode="Markdown")
         except: pass
         await asyncio.sleep(0.05)
-    try: await message.edit_text(f"✅ **Bomb Stopped**\n━━━━━━━━━━━━━━━━━━━━━━\n📞 `{phone}`\n🔄 Cycles: `{iteration}`\n✅ Hits: `{total_success}`\n❌ Failed: `{total_fail}`\n⏱️ `{int((datetime.now() - start_time).total_seconds())}s`", parse_mode="Markdown", reply_markup=get_keyboard(user_id))
-    except: await context.bot.send_message(chat_id=user_id, text=f"✅ Bomb stopped. Hits: {total_success}", reply_markup=get_keyboard(user_id))
+    stop_title = "Bomb Stopped (Channel Left)" if stopped_by_fj else "Bomb Stopped"
+    try: await message.edit_text(f"✅ **{stop_title}**\n━━━━━━━━━━━━━━━━━━━━━━\n📞 `{phone}`\n🔄 Cycles: `{iteration}`\n✅ Hits: `{total_success}`\n❌ Failed: `{total_fail}`\n⏱️ `{int((datetime.now() - start_time).total_seconds())}s`", parse_mode="Markdown", reply_markup=get_keyboard(user_id))
+    except: await context.bot.send_message(chat_id=user_id, text=f"✅ {stop_title}. Hits: {total_success}", reply_markup=get_keyboard(user_id))
     active_bombs.pop(user_id, None)
 
 async def send_one_bomb(api, phone):
@@ -1975,6 +2063,8 @@ def _is_empty_osint(res_dict):
 async def perform_lookup(update, context, lookup_type, input_text):
     user = update.effective_user; user_id = str(user.id); uid = int(user_id)
     chat = update.effective_chat; chat_type = chat.type
+    if not await enforce_force_join_message(update, context, heading="Join Required!"):
+        return
     if chat_type in ["group", "supergroup"]: track_group_search(chat.id)
     if check_flood(user_id, f"{lookup_type}:{input_text}"):
         await send_simple(update, "⚠️ *Slow down!* Please wait 60s before repeating the same query."); return
@@ -2521,6 +2611,7 @@ async def perform_lookup(update, context, lookup_type, input_text):
 async def rc_download_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; uid = q.from_user.id; data = q.data
     if not data.startswith("rcdl_"): return
+    if not await enforce_force_join_callback(q, context): return
     parts = data.split(":", 1)
     if len(parts) != 2: await q.answer("❌ Invalid", show_alert=True); return
     action = parts[0]; cache_id = parts[1]
@@ -2563,6 +2654,7 @@ async def rc_download_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 # ==================== I PAID ====================
 async def ipaid_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; uid = q.from_user.id; user = q.from_user
+    if not await enforce_force_join_callback(q, context): return
     await q.answer("✅ Request sent!")
     track_user(user)
     p = load_pending()
@@ -2589,6 +2681,7 @@ async def ipaid_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def my_profile_user_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; uid = q.from_user.id
+    if not await enforce_force_join_callback(q, context): return
     await q.answer()
     a_info = load_approvals().get(str(uid), {})
     exp_txt = ""
@@ -2606,6 +2699,7 @@ async def my_profile_user_callback(update: Update, context: ContextTypes.DEFAULT
 
 async def show_referral_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; uid = q.from_user.id
+    if not await enforce_force_join_callback(q, context): return
     await q.answer()
     try:
         bot_info = await context.bot.get_me()
@@ -2638,6 +2732,7 @@ async def show_referral_callback(update: Update, context: ContextTypes.DEFAULT_T
 
 async def show_ref_link_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; uid = q.from_user.id
+    if not await enforce_force_join_callback(q, context): return
     await q.answer("📋 Long-press to copy")
     try:
         bot_info = await context.bot.get_me()
@@ -3737,16 +3832,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     mt = load_maintenance()
     if mt.get("enabled") and not is_admin(uid):
         await reply_message(update, context, mt.get("message", "🛠️ Maintenance."), include_user_tag=False); return
-    if not is_admin(uid):
-        fj_ok, fj_missing, fj_errors = await check_force_join_detailed(uid, context)
-        if not fj_ok:
-            if fj_missing:
-                await reply_message(update, context, "⚠️ *Verification Required!*\n\nPlease join the channel(s) below and tap *Verify*:", reply_markup=force_join_keyboard(fj_missing), include_user_tag=False)
-            else:
-                if fj_errors:
-                    await _notify_admins_fj_error(context, fj_errors)
-                await reply_message(update, context, "⚠️ *Unable to verify channel membership right now.*\nAdmin has been notified — please try again shortly.", include_user_tag=False)
-            return
+    if not await enforce_force_join_message(update, context, heading="Verification Required!"):
+        return
     if uid in load_blocked():
         br = load_ban_reason().get(str(uid), "")
         msg = "⛔ **Blocked.**"
@@ -3861,16 +3948,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if chat_type == "private" and not is_admin(uid):
         dm = load_dm_mode().get("enabled", True); dmp = load_dm_perm()
         if not dm and uid not in dmp: await reply_message(update, context, "🚫 **DM disabled.**", include_user_tag=False); return
-    if not is_admin(uid):
-        fj_ok, fj_missing, fj_errors = await check_force_join_detailed(uid, context)
-        if not fj_ok:
-            if fj_missing:
-                await reply_message(update, context, "⚠️ *Join Required!*\n\nPlease join the channel(s) below and tap *Verify*:", reply_markup=force_join_keyboard(fj_missing), include_user_tag=False)
-            else:
-                if fj_errors:
-                    await _notify_admins_fj_error(context, fj_errors)
-                await reply_message(update, context, "⚠️ *Unable to verify channel membership right now.*\nAdmin has been notified — please try again shortly.", include_user_tag=False)
-            return
+    if not await enforce_force_join_message(update, context, heading="Join Required!"):
+        return
 
     if text.lower() in ("/cancel", "cancel"):
         clear_user_pending_actions(context)
@@ -4388,7 +4467,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if len(parts) != 3:
                 await reply_message(update, context, "❌ Format: `Chat_ID | Link | Name`\nExample:\n`-1001234567890 | https://t.me/mychannel | My Channel`")
                 return
-            raw_cid, link, name = parts[0], parts[1], parts[2]
+            raw_cid, link, name = parts[0], _normalize_fj_link(parts[1]), parts[2]
             if not link.startswith(("http://", "https://", "tg://")):
                 await reply_message(update, context, "❌ Link must start with `https://t.me/...`")
                 return
@@ -4588,6 +4667,11 @@ async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user; uid = user.id
     clear_user_pending_actions(context)
     track_user(user); track_group(update.effective_chat)
+    mt = load_maintenance()
+    if mt.get("enabled") and not is_admin(uid):
+        await reply_message(update, context, mt.get("message", "🛠️ Maintenance."), include_user_tag=False); return
+    if not await enforce_force_join_message(update, context, heading="Join Required!"):
+        return
     await reply_message(update, context, "📋 *Menu refreshed!* Select any module below:", reply_markup=get_keyboard(uid))
 
 async def post_shutdown(application: Application): await close_aio_session()
