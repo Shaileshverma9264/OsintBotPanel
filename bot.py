@@ -1009,18 +1009,89 @@ async def send_simple(update, text, parse_mode="Markdown"):
             plain = html.unescape(re.sub(r'<[^>]+>', '', text))
         return await update.message.reply_text(plain, disable_web_page_preview=True)
 
-async def check_force_join(user_id, context):
-    joins = load_force_joins()
-    if not joins: return True
-    for ch in joins:
-        try:
-            m = await context.bot.get_chat_member(chat_id=ch["chat_id"], user_id=user_id)
-            if m.status in ['left', 'kicked']: return False
-        except: return False
-    return True
+def _normalize_fj_chat_id(raw):
+    s = str(raw).strip()
+    if s.startswith("https://t.me/") or s.startswith("http://t.me/"):
+        slug = s.split("t.me/", 1)[1].split("?", 1)[0].strip("/")
+        if slug and not slug.startswith("+") and not slug.startswith("joinchat/") and "/" not in slug:
+            return "@" + slug
+    if s.startswith("@"):
+        return s
+    try:
+        return int(s)
+    except (ValueError, TypeError):
+        return s
 
-def force_join_keyboard():
-    kb = [[InlineKeyboardButton(f"➡️ Join {ch['name']}", url=ch["link"])] for ch in load_force_joins()]
+async def _resolve_and_check_member(bot, chat_id, user_id):
+    cid = _normalize_fj_chat_id(chat_id)
+    try:
+        m = await bot.get_chat_member(chat_id=cid, user_id=user_id)
+        return m, cid, None
+    except Exception as e:
+        # Auto-try adding -100 prefix if admin entered channel/supergroup ID without it
+        if isinstance(cid, int) and cid > 0:
+            alt_cid = int(f"-100{cid}")
+            try:
+                m = await bot.get_chat_member(chat_id=alt_cid, user_id=user_id)
+                return m, alt_cid, None
+            except Exception:
+                pass
+        elif isinstance(cid, int) and cid < 0 and not str(cid).startswith("-100"):
+            alt_cid = int(f"-100{abs(cid)}")
+            try:
+                m = await bot.get_chat_member(chat_id=alt_cid, user_id=user_id)
+                return m, alt_cid, None
+            except Exception:
+                pass
+        return None, cid, e
+
+def _is_chat_member_joined(member):
+    if member is None:
+        return False
+    st = str(getattr(member, "status", "")).lower().split(".")[-1]
+    if st in ("member", "administrator", "creator"):
+        return True
+    if st == "restricted":
+        return bool(getattr(member, "is_member", True))
+    return False
+
+async def check_force_join_detailed(user_id, context):
+    joins = load_force_joins()
+    if not joins:
+        return True, [], []
+    missing = []
+    errors = []
+    updated = False
+    for ch in joins:
+        raw_cid = ch.get("chat_id", "")
+        m, resolved_cid, err = await _resolve_and_check_member(context.bot, raw_cid, user_id)
+        if err is not None:
+            logger.error(f"force_join check failed | channel={ch.get('name')} | chat_id={raw_cid} | user={user_id} | err={err}")
+            errors.append((ch, str(err)))
+            continue
+        # Self-heal chat_id if -100 prefix auto-fix succeeded
+        if resolved_cid != raw_cid and isinstance(resolved_cid, int):
+            ch["chat_id"] = resolved_cid
+            updated = True
+        if not _is_chat_member_joined(m):
+            missing.append(ch)
+    if updated:
+        save_force_joins(joins)
+    ok = (not missing) and (not errors)
+    return ok, missing, errors
+
+async def check_force_join(user_id, context):
+    ok, _, _ = await check_force_join_detailed(user_id, context)
+    return ok
+
+def force_join_keyboard(channels=None):
+    items = channels if channels is not None else load_force_joins()
+    kb = []
+    for ch in items:
+        link = str(ch.get("link", "")).strip()
+        name = str(ch.get("name", "Channel")).strip()
+        if link.startswith(("http://", "https://", "tg://")):
+            kb.append([InlineKeyboardButton(f"➡️ Join {name}", url=link)])
     kb.append([InlineKeyboardButton("✅ Verify", callback_data="verify_join")])
     return InlineKeyboardMarkup(kb)
 
@@ -3427,7 +3498,15 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(txt, parse_mode="Markdown", reply_markup=get_back_keyboard())
     elif data == "admin_add_forcejoin":
         context.user_data["admin_action"] = "add_forcejoin"
-        await q.edit_message_text("📢 Format: `Chat_ID | Link | Name`", reply_markup=get_back_keyboard())
+        await q.edit_message_text(
+            "📢 *ADD FORCE JOIN*\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            "Format:\n`Chat_ID | Link | Name`\n\n"
+            "Examples:\n"
+            "`-1001234567890 | https://t.me/mychannel | My Channel`\n"
+            "`@mychannel | https://t.me/mychannel | My Channel`\n\n"
+            "⚠️ *Important:* Make sure the bot is **Admin** in the channel/group first!",
+            parse_mode="Markdown", reply_markup=get_back_keyboard())
     elif data == "admin_remove_forcejoin":
         js = load_force_joins()
         if not js: await q.edit_message_text("📭 None.", reply_markup=get_back_keyboard()); return
@@ -3437,8 +3516,23 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "admin_list_forcejoins":
         js = load_force_joins()
         if not js: await q.edit_message_text("📭 None.", reply_markup=get_back_keyboard()); return
-        txt = "📋 **Force Joins:**\n\n" + "\n".join([f"• **{j['name']}** – `{j['chat_id']}`\n  {j['link']}" for j in js])
-        await q.edit_message_text(txt, parse_mode="Markdown", reply_markup=get_back_keyboard())
+        lines = ["📋 <b>FORCE JOIN CHANNELS</b>", "━━━━━━━━━━━━━━━━━━━━", ""]
+        bot_id = context.bot.id
+        for i, j in enumerate(js, 1):
+            nm = html.escape(str(j.get("name", "Channel")))
+            cid = j.get("chat_id", "")
+            lnk = html.escape(str(j.get("link", "")))
+            m, resolved_cid, err = await _resolve_and_check_member(context.bot, cid, bot_id)
+            if err is not None:
+                st = f"❌ <i>Error: {html.escape(str(err)[:80])}</i>"
+            else:
+                st_raw = str(getattr(m, "status", "")).lower().split(".")[-1]
+                if st_raw in ("administrator", "creator"):
+                    st = "✅ Bot is Admin"
+                else:
+                    st = f"⚠️ Bot is <code>{html.escape(st_raw)}</code> (Make Admin!)"
+            lines.append(f"<b>{i}. {nm}</b>\n   🆔 <code>{html.escape(str(cid))}</code>\n   🔗 {lnk}\n   {st}\n")
+        await safe_edit_html(q.message, "\n".join(lines)[:4000], reply_markup=get_back_keyboard())
     elif data == "admin_grant_dm":
         context.user_data["admin_action"] = "grant_dm"
         await q.edit_message_text("🔓 Send User ID:", reply_markup=get_back_keyboard())
@@ -3542,13 +3636,50 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text("🛠️ Admin Panel", reply_markup=get_cached_menu())
 
 # ==================== VERIFY ====================
+async def _notify_admins_fj_error(context, errors):
+    now_ts = time.time()
+    last_ts = context.bot_data.get("_last_fj_err_notify", 0)
+    if now_ts - last_ts < 120:
+        return
+    context.bot_data["_last_fj_err_notify"] = now_ts
+    lines = ["⚠️ <b>FORCE JOIN CHECK ERROR</b>", "━━━━━━━━━━━━━━━━━━━━"]
+    for ch, err_msg in errors[:5]:
+        lines.append(
+            f"• <b>{html.escape(str(ch.get('name', 'Channel')))}</b> "
+            f"(<code>{html.escape(str(ch.get('chat_id')))}</code>)\n"
+            f"  <i>{html.escape(str(err_msg)[:150])}</i>"
+        )
+    lines.append("\n💡 <i>Fix: Bot ko channel/group me Admin banayein ya sahi -100 Chat ID set karein.</i>")
+    txt = "\n".join(lines)
+    for aid in set(ADMIN_IDS) | load_extra_admins():
+        try:
+            await context.bot.send_message(chat_id=aid, text=txt, parse_mode="HTML")
+        except Exception:
+            pass
+
 async def verify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query; uid = q.from_user.id
-    if await check_force_join(uid, context):
+    ok, missing, errors = await check_force_join_detailed(uid, context)
+    if ok:
         await q.answer("✅ Verified!", show_alert=True)
-        await q.edit_message_text("✅ **Verified!**")
-        await context.bot.send_message(chat_id=q.message.chat_id, text="👋 Welcome!", reply_markup=get_keyboard(uid))
-    else: await q.answer("❌ Join first!", show_alert=True)
+        try:
+            await q.edit_message_text("✅ <b>Verified!</b> You can now use the bot.", parse_mode="HTML")
+        except Exception:
+            pass
+        await context.bot.send_message(chat_id=q.message.chat_id, text="👋 Welcome! Select any module below:", reply_markup=get_keyboard(uid))
+        return
+    if missing:
+        names = ", ".join(str(ch.get("name", "Channel")) for ch in missing[:4])
+        await q.answer(f"❌ Please join first:\n{names}", show_alert=True)
+        try:
+            await q.edit_message_reply_markup(reply_markup=force_join_keyboard(missing))
+        except Exception:
+            pass
+        return
+    # User appears to have joined valid channels, but Telegram returned an API error
+    await q.answer("⚠️ Could not verify right now. Admin has been notified to make the bot Admin in the channel.", show_alert=True)
+    if errors:
+        await _notify_admins_fj_error(context, errors)
 
 # ==================== START ====================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3606,8 +3737,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     mt = load_maintenance()
     if mt.get("enabled") and not is_admin(uid):
         await reply_message(update, context, mt.get("message", "🛠️ Maintenance."), include_user_tag=False); return
-    if not is_admin(uid) and not await check_force_join(uid, context):
-        await reply_message(update, context, "⚠️ **Verification Required!**", reply_markup=force_join_keyboard(), include_user_tag=False); return
+    if not is_admin(uid):
+        fj_ok, fj_missing, fj_errors = await check_force_join_detailed(uid, context)
+        if not fj_ok:
+            if fj_missing:
+                await reply_message(update, context, "⚠️ *Verification Required!*\n\nPlease join the channel(s) below and tap *Verify*:", reply_markup=force_join_keyboard(fj_missing), include_user_tag=False)
+            else:
+                if fj_errors:
+                    await _notify_admins_fj_error(context, fj_errors)
+                await reply_message(update, context, "⚠️ *Unable to verify channel membership right now.*\nAdmin has been notified — please try again shortly.", include_user_tag=False)
+            return
     if uid in load_blocked():
         br = load_ban_reason().get(str(uid), "")
         msg = "⛔ **Blocked.**"
@@ -3722,8 +3861,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if chat_type == "private" and not is_admin(uid):
         dm = load_dm_mode().get("enabled", True); dmp = load_dm_perm()
         if not dm and uid not in dmp: await reply_message(update, context, "🚫 **DM disabled.**", include_user_tag=False); return
-    if not is_admin(uid) and not await check_force_join(uid, context):
-        await reply_message(update, context, "⚠️ **Join Required:**", reply_markup=force_join_keyboard(), include_user_tag=False); return
+    if not is_admin(uid):
+        fj_ok, fj_missing, fj_errors = await check_force_join_detailed(uid, context)
+        if not fj_ok:
+            if fj_missing:
+                await reply_message(update, context, "⚠️ *Join Required!*\n\nPlease join the channel(s) below and tap *Verify*:", reply_markup=force_join_keyboard(fj_missing), include_user_tag=False)
+            else:
+                if fj_errors:
+                    await _notify_admins_fj_error(context, fj_errors)
+                await reply_message(update, context, "⚠️ *Unable to verify channel membership right now.*\nAdmin has been notified — please try again shortly.", include_user_tag=False)
+            return
 
     if text.lower() in ("/cancel", "cancel"):
         clear_user_pending_actions(context)
@@ -4236,12 +4383,57 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await reply_message(update, context, "\n\n".join(reply_parts) or "ℹ️ No changes made.")
             return
         elif a == "add_forcejoin":
-            context.user_data.pop("admin_action"); parts = [x.strip() for x in text.split("|")]
-            if len(parts) != 3: await reply_message(update, context, "❌ Format: `Chat_ID | Link | Name`"); return
-            try: cid = int(parts[0])
-            except: await reply_message(update, context, "❌ Chat ID numeric."); return
-            js = load_force_joins(); js.append({"chat_id": cid, "link": parts[1], "name": parts[2]}); save_force_joins(js)
-            await reply_message(update, context, f"✅ Force join added."); return
+            context.user_data.pop("admin_action", None)
+            parts = [x.strip() for x in text.split("|")]
+            if len(parts) != 3:
+                await reply_message(update, context, "❌ Format: `Chat_ID | Link | Name`\nExample:\n`-1001234567890 | https://t.me/mychannel | My Channel`")
+                return
+            raw_cid, link, name = parts[0], parts[1], parts[2]
+            if not link.startswith(("http://", "https://", "tg://")):
+                await reply_message(update, context, "❌ Link must start with `https://t.me/...`")
+                return
+            cid = _normalize_fj_chat_id(raw_cid)
+            if not isinstance(cid, int) and not (isinstance(cid, str) and cid.startswith("@")):
+                await reply_message(update, context, "❌ Chat ID must be numeric (e.g. `-1001234567890`) or `@username`.")
+                return
+            status_note = ""
+            m, resolved_cid, err = await _resolve_and_check_member(context.bot, cid, context.bot.id)
+            if err is not None:
+                status_note = (
+                    f"\n\n⚠️ <b>Warning:</b> Bot could not check this chat!\n"
+                    f"<i>{html.escape(str(err)[:180])}</i>\n"
+                    f"👉 Make sure the bot is added as <b>Admin</b> and the Chat ID is correct."
+                )
+            else:
+                cid = resolved_cid
+                st_raw = str(getattr(m, "status", "")).lower().split(".")[-1]
+                if st_raw in ("administrator", "creator"):
+                    status_note = "\n\n✅ <b>Verified:</b> Bot is Admin in this channel/group!"
+                else:
+                    status_note = (
+                        f"\n\n⚠️ <b>Warning:</b> Bot status is <code>{html.escape(st_raw)}</code> (not Admin).\n"
+                        f"👉 Please promote the bot to <b>Admin</b>, otherwise verification will fail!"
+                    )
+            js = load_force_joins()
+            # Update existing entry with same chat_id instead of duplicating
+            replaced = False
+            for existing in js:
+                if str(existing.get("chat_id")) == str(cid):
+                    existing["link"] = link; existing["name"] = name; existing["chat_id"] = cid
+                    replaced = True; break
+            if not replaced:
+                js.append({"chat_id": cid, "link": link, "name": name})
+            save_force_joins(js)
+            action_lbl = "Updated" if replaced else "Added"
+            await safe_reply_html(
+                update,
+                f"✅ <b>Force Join {action_lbl}!</b>\n"
+                f"📛 <b>Name:</b> {html.escape(name)}\n"
+                f"🆔 <b>Chat ID:</b> <code>{html.escape(str(cid))}</code>\n"
+                f"🔗 <b>Link:</b> {html.escape(link)}"
+                f"{status_note}"
+            )
+            return
         elif a == "grant_dm" and text.isdigit():
             context.user_data.pop("admin_action"); d = load_dm_perm(); d.add(int(text)); save_dm_perm(d)
             await reply_message(update, context, f"🔓 DM granted."); return
