@@ -33,6 +33,7 @@ DEFAULT_APIS = {
     "family": "https://api.darknetwork.site/index.php?api=unknownfamilyinfo&key=family.php&aadhar=",
     "tg": "https://dark-info.site/tg/api.php?key=Tg-to+number&num=",
     "aadhar": "https://anurixx-gift-number.vercel.app/api?num=",
+    "aadhar_to_pan": "http://87.76.199.195:5020/aadhaar-to-pan?key=50-demo-hit&aadhaar=",
     "instagram": "https://viraj-insta-username-to-profile.vercel.app/api/profile?username={}&key=virajapis2026",
     "gst": "https://gstlookup.hideme.eu.org/?gstNumber={}",
     "pan_to_gst": "https://pantogstlookupapi.onrender.com/api/search?keyword=",
@@ -44,7 +45,7 @@ DEFAULT_APIS = {
 DEFAULT_PREFIX_MODES = {
     "phone": "without_91", "hi_tek": "without_91", "vehicle2": "with_91",
     "upi": "without_91", "tower": "with_91",
-    "pak": "as_is", "aadhar": "as_is", "tg": "as_is", "family": "as_is",
+    "pak": "as_is", "aadhar": "as_is", "aadhar_to_pan": "as_is", "tg": "as_is", "family": "as_is",
 }
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -726,6 +727,13 @@ DEFAULT_PROMPTS = {
         "📝 *Example:* `123456789012`\n\n"
         "✍️ _Send now (or type /cancel):_"
     ),
+    "aadhar_to_pan": (
+        "🔄 *AADHAR TO PAN*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* 12-digit Aadhaar number\n"
+        "📝 *Example:* `887396570833`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
     "pan": (
         "💳 *PAN CARD INFO*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -1045,6 +1053,7 @@ def build_features_list():
         ("📱 Phone Lookup", "📱 Phone Lookup"),
         ("⚡ Hi-Tek Lookup", "⚡ Hi-Tek Lookup"),
         ("🆔 Aadhaar Info", "🆔 Aadhaar Info"),
+        ("🔄 Aadhar To Pan", "🔄 Aadhar To Pan"),
         ("💳 PAN Card Info", "💳 PAN Card Info"),
         ("🏦 IFSC Lookup", "🏦 IFSC Lookup"),
         ("💸 UPI Info", "💸 UPI Info"),
@@ -1128,15 +1137,16 @@ def build_main_buttons(user_id):
     buttons = [
         # ── Featured full-width button ──
         ["🔍 Osint Search"],
-        # ── Balanced 2-column lookup modules (8 rows × 2) ──
+        # ── Lookup modules ──
         ["📱 Phone Lookup", "⚡ Hi-Tek Lookup"],
-        ["🆔 Aadhaar Info", "💳 PAN Card Info"],
+        ["🆔 Aadhaar Info", "🔄 Aadhar To Pan"],
+        ["💳 PAN Card Info", "🧾 PAN to GST"],
         ["🏦 IFSC Lookup", "💸 UPI Info"],
-        ["🏢 GST Info", "🧾 PAN to GST"],
+        ["🏢 GST Info", "📡 Call Tower"],
         ["🚗 Vehicle Info", "📄 RC to PDF"],
         ["📸 Instagram Info", "✈️ Telegram OSINT"],
-        ["🌍 IP Info", "📡 Call Tower"],
-        ["👨‍👩‍👧 Family Info", "🇵🇰 Pak Number"],
+        ["🌍 IP Info", "👨‍👩‍👧 Family Info"],
+        ["🇵🇰 Pak Number"],
         # ── Dedicated full-width action button ──
         ["💣 Call/SMS Bomb"],
     ]
@@ -1167,6 +1177,7 @@ BUTTON_LOOKUP_MAP = {
     "🔍 Osint Search": "vehicle2",
     "📡 Call Tower": "tower",
     "🆔 Aadhaar Info": "aadhar",
+    "🔄 Aadhar To Pan": "aadhar_to_pan",
     "💳 PAN Card Info": "pan",
     "🏦 IFSC Lookup": "ifsc",
     "💸 UPI Info": "upi",
@@ -1186,6 +1197,15 @@ BUTTON_LOOKUP_ALIASES = {
     "Osint Search": "vehicle2",
     "📱 Hi Tek": "hi_tek",
     "🆔 Aadhar": "aadhar",
+    "🪪 Aadhaar To Name": "aadhar_to_pan",
+    "🪪 Aadhar To Name": "aadhar_to_pan",
+    "Aadhar To Name": "aadhar_to_pan",
+    "Aadhaar To Name": "aadhar_to_pan",
+    "aadhar to name": "aadhar_to_pan",
+    "🔄 Aadhaar To Pan": "aadhar_to_pan",
+    "Aadhar To Pan": "aadhar_to_pan",
+    "Aadhaar To Pan": "aadhar_to_pan",
+    "aadhar to pan": "aadhar_to_pan",
     "💳 PAN Lookup": "pan",
     "🚗 Vehicle Lookup": "vehicle",
     "Advanced Osint Search": "vehicle2",
@@ -2048,6 +2068,29 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 return
             if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
+        elif lookup_type == "aadhar_to_pan":
+            c = re.sub(r'[^0-9]', '', input_text.strip())
+            display_query = c or input_text.strip(); title = "AADHAR TO PAN"; emoji = "🔄"
+            if not c.isdigit() or len(c) != 12:
+                await safe_edit_html(loading, "❌ <b>Invalid Aadhaar number.</b>\n\nSend a valid 12-digit Aadhaar number (e.g. <code>887396570833</code>).")
+                return
+            r = await async_fetch(build_api_url(get_api_url('aadhar_to_pan'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
+            if isinstance(d, dict):
+                if (d.get("error") or d.get("success") is False or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("data") or d.get("result") or d.get("results") or d.get("name")):
+                    err_msg = str(d.get("error") or d.get("message") or "No details found.")
+                    await safe_edit_html(loading, f"⚠️ <b>Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(err_msg)}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            elif isinstance(d, list):
+                d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
                 return
