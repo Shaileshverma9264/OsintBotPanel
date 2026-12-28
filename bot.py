@@ -25,7 +25,7 @@ DEFAULT_APIS = {
     "phone": "https://api.darknetwork.site/index.php?api=api_589a37&key=key_dee960cd573af10b5fd45f3025590874&q=",
     "hi_tek": "https://api.darknetwork.site/index.php?api=api_589a37&key=key_dee960cd573af10b5fd45f3025590874&q=",
     "pan": "https://api.sarkariallupdates.com/api?=pan2dob_name&key=30day&pan2dob_name=",
-    "vehicle": "https://api.sarkariallupdates.com/api?=vehicle_full&key=30day&xr=",
+    "vehicle": "https://api.darknetwork.site/index.php?api=api_083340&key=key_f55862377f203ac29ecfd3a528f0b671&q=",
     "vehicle2": "https://api.darknetwork.site/index.php?api=api_22de77&key=key_dc18177785954410ee23f5b677e31181&q=",
     "upi": "https://api.darknetwork.site/index.php?api=api_009cb0&key=key_e610af2e4f885d148740c542de1b00b9&q=",
     "pak": "https://abhigyan-comeback-pak-number-info-a.vercel.app/info?num=",
@@ -1011,39 +1011,50 @@ async def send_simple(update, text, parse_mode="Markdown"):
 
 def _normalize_fj_chat_id(raw):
     s = str(raw).strip()
-    if s.startswith("https://t.me/") or s.startswith("http://t.me/"):
-        slug = s.split("t.me/", 1)[1].split("?", 1)[0].strip("/")
-        if slug and not slug.startswith("+") and not slug.startswith("joinchat/") and "/" not in slug:
+    if s.startswith(("https://t.me/", "http://t.me/", "t.me/", "telegram.me/", "https://telegram.me/", "http://telegram.me/")):
+        s_full = s if s.startswith("http") else "https://" + s
+        slug = re.split(r'(?:t|telegram)\.me/', s_full, maxsplit=1)[1].split("?", 1)[0].split("#", 1)[0].strip("/")
+        if slug and not slug.startswith("+") and not slug.lower().startswith("joinchat/") and "/" not in slug:
             return "@" + slug
     if s.startswith("@"):
         return s
     try:
         return int(s)
     except (ValueError, TypeError):
+        if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{3,}', s):
+            return "@" + s
         return s
 
-async def _resolve_and_check_member(bot, chat_id, user_id):
+async def _resolve_and_check_member(bot, chat_id, user_id, link=None):
     cid = _normalize_fj_chat_id(chat_id)
-    try:
-        m = await bot.get_chat_member(chat_id=cid, user_id=user_id)
-        return m, cid, None
-    except Exception as e:
-        # Auto-try adding -100 prefix if admin entered channel/supergroup ID without it
-        if isinstance(cid, int) and cid > 0:
-            alt_cid = int(f"-100{cid}")
-            try:
-                m = await bot.get_chat_member(chat_id=alt_cid, user_id=user_id)
-                return m, alt_cid, None
-            except Exception:
-                pass
-        elif isinstance(cid, int) and cid < 0 and not str(cid).startswith("-100"):
-            alt_cid = int(f"-100{abs(cid)}")
-            try:
-                m = await bot.get_chat_member(chat_id=alt_cid, user_id=user_id)
-                return m, alt_cid, None
-            except Exception:
-                pass
-        return None, cid, e
+    candidates = [cid]
+    if isinstance(cid, int) and cid > 0:
+        candidates.append(int(f"-100{cid}"))
+    elif isinstance(cid, int) and cid < 0 and not str(cid).startswith("-100"):
+        candidates.append(int(f"-100{abs(cid)}"))
+    if link:
+        slug = _link_public_slug(link)
+        if slug:
+            at_slug = "@" + slug
+            if not any(str(c).lower() == at_slug.lower() for c in candidates):
+                candidates.append(at_slug)
+    last_err = None
+    for cand in candidates:
+        try:
+            m = await bot.get_chat_member(chat_id=cand, user_id=user_id)
+            resolved = cand
+            # When a fallback candidate worked (different from original), fetch canonical numeric ID
+            if str(cand) != str(cid):
+                try:
+                    chat = await bot.get_chat(cand)
+                    if getattr(chat, "id", None) is not None:
+                        resolved = chat.id
+                except Exception:
+                    pass
+            return m, resolved, None
+        except Exception as e:
+            last_err = e
+    return None, cid, last_err
 
 def _normalize_fj_link(raw_link):
     link = str(raw_link or "").strip()
@@ -1088,7 +1099,7 @@ async def _diagnose_fj_channel(bot, ch, test_user_id=None):
         f"  🆔 <code>{html.escape(str(raw_cid))}</code>",
         f"  🔗 {html.escape(link)}",
     ]
-    m_bot, resolved_cid, err = await _resolve_and_check_member(bot, raw_cid, bot.id)
+    m_bot, resolved_cid, err = await _resolve_and_check_member(bot, raw_cid, bot.id, link=link)
     if err is not None:
         lines.append(f"  ❌ Bot check error: <i>{html.escape(str(err)[:120])}</i>")
     else:
@@ -1110,7 +1121,7 @@ async def _diagnose_fj_channel(bot, ch, test_user_id=None):
         except Exception as ce:
             lines.append(f"  ⚠️ get_chat error: <i>{html.escape(str(ce)[:100])}</i>")
     if test_user_id is not None:
-        m_u, _, u_err = await _resolve_and_check_member(bot, raw_cid, test_user_id)
+        m_u, _, u_err = await _resolve_and_check_member(bot, raw_cid, test_user_id, link=link)
         if u_err is not None:
             lines.append(f"  ❌ User <code>{test_user_id}</code> error: <i>{html.escape(str(u_err)[:120])}</i>")
         else:
@@ -1130,13 +1141,15 @@ async def check_force_join_detailed(user_id, context):
     updated = False
     for ch in joins:
         raw_cid = ch.get("chat_id", "")
-        m, resolved_cid, err = await _resolve_and_check_member(context.bot, raw_cid, user_id)
+        link = ch.get("link", "")
+        m, resolved_cid, err = await _resolve_and_check_member(context.bot, raw_cid, user_id, link=link)
         if err is not None:
-            logger.error(f"force_join check failed | channel={ch.get('name')} | chat_id={raw_cid} | user={user_id} | err={err}")
+            logger.error(f"force_join check failed | channel={ch.get('name')} | chat_id={raw_cid} | link={link} | user={user_id} | err={err}")
             errors.append((ch, str(err)))
             continue
-        # Self-heal chat_id if -100 prefix auto-fix succeeded
-        if resolved_cid != raw_cid and isinstance(resolved_cid, int):
+        # Self-heal chat_id when -100 prefix or public link fallback resolved canonical ID
+        if str(resolved_cid) != str(raw_cid):
+            logger.info(f"force_join self-healed chat_id | channel={ch.get('name')} | old={raw_cid} | new={resolved_cid}")
             ch["chat_id"] = resolved_cid
             updated = True
         if not _is_chat_member_joined(m):
@@ -1185,10 +1198,13 @@ async def enforce_force_join_message(update, context, heading="Verification Requ
     else:
         if fj_errors:
             await _notify_admins_fj_error(context, fj_errors)
+        err_chs = [ch for ch, _ in fj_errors] if fj_errors else None
+        kb = force_join_keyboard(err_chs) if err_chs else None
         await safe_reply_html(
             update,
-            "⚠️ <b>Unable to verify channel membership right now.</b>\n"
-            "<i>Admin has been notified — please try again shortly.</i>"
+            "⚠️ <b>Channel verification is temporarily unavailable.</b>\n"
+            "<i>Admin has been notified. Please make sure you joined the channel below and try again.</i>",
+            reply_markup=kb
         )
     return False
 
@@ -2167,10 +2183,12 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
             if isinstance(d, dict):
-                if (d.get("success") is False or d.get("error") or d.get("error_code") or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("registration_number") or d.get("owner_name") or d.get("chassis_number")):
+                if (d.get("success") is False or d.get("error") or d.get("error_code") or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("registration_number") or d.get("owner_name") or d.get("chassis_number") or d.get("data") or d.get("result") or d.get("results") or d.get("records")):
                     await safe_edit_html(loading, f"⚠️ <b>Vehicle Not Found</b> for <code>{html.escape(rc)}</code>\n\n<i>No credit was deducted.</i>")
                     return
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            elif isinstance(d, list):
+                d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>Vehicle Not Found</b> for <code>{html.escape(rc)}</code>\n\n<i>No credit was deducted.</i>")
                 return
@@ -3657,11 +3675,15 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(
             "📢 *ADD FORCE JOIN*\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
-            "Format:\n`Chat_ID | Link | Name`\n\n"
-            "Examples:\n"
-            "`-1001234567890 | https://t.me/mychannel | My Channel`\n"
-            "`@mychannel | https://t.me/mychannel | My Channel`\n\n"
-            "⚠️ *Important:* Make sure the bot is **Admin** in the channel/group first!",
+            "*Simple Pattern (Public Channel):*\n"
+            "`@skylerdarkhub`\n"
+            "ya\n"
+            "`@skylerdarkhub | https://t.me/skylerdarkhub | skylerdarkhub`\n\n"
+            "*Private Channel Pattern:*\n"
+            "`-1001234567890 | https://t.me/+InviteLink | Channel Name`\n\n"
+            "⚠️ *Important:*\n"
+            "• Pehle bot ko channel/group me **Admin** banayein.\n"
+            "• Personal User ID (`1134471909`) mat dalein — public channel ke liye `@username` best hai!",
             parse_mode="Markdown", reply_markup=get_back_keyboard())
     elif data == "admin_remove_forcejoin":
         js = load_force_joins()
@@ -3787,18 +3809,26 @@ async def _notify_admins_fj_error(context, errors):
     if now_ts - last_ts < 120:
         return
     context.bot_data["_last_fj_err_notify"] = now_ts
+    all_joins = load_force_joins()
     lines = ["⚠️ <b>FORCE JOIN CHECK ERROR</b>", "━━━━━━━━━━━━━━━━━━━━"]
+    del_kb = []
     for ch, err_msg in errors[:5]:
+        nm = str(ch.get('name', 'Channel'))
+        cid = str(ch.get('chat_id'))
         lines.append(
-            f"• <b>{html.escape(str(ch.get('name', 'Channel')))}</b> "
-            f"(<code>{html.escape(str(ch.get('chat_id')))}</code>)\n"
+            f"• <b>{html.escape(nm)}</b> (<code>{html.escape(cid)}</code>)\n"
             f"  <i>{html.escape(str(err_msg)[:150])}</i>"
         )
-    lines.append("\n💡 <i>Fix: Bot ko channel/group me Admin banayein ya sahi -100 Chat ID set karein.</i>")
+        for idx, ex in enumerate(all_joins):
+            if str(ex.get("chat_id")) == cid:
+                del_kb.append([InlineKeyboardButton(f"🗑️ Remove {nm[:20]}", callback_data=f"delfj_{idx}")])
+                break
+    lines.append("\n💡 <i>Fix: Bot ko channel/group me <b>Admin</b> banayein ya neeche se galat entry remove karein.</i>")
     txt = "\n".join(lines)
+    rm = InlineKeyboardMarkup(del_kb) if del_kb else None
     for aid in set(ADMIN_IDS) | load_extra_admins():
         try:
-            await context.bot.send_message(chat_id=aid, text=txt, parse_mode="HTML")
+            await context.bot.send_message(chat_id=aid, text=txt, parse_mode="HTML", reply_markup=rm)
         except Exception:
             pass
 
@@ -4517,11 +4547,33 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         elif a == "add_forcejoin":
             context.user_data.pop("admin_action", None)
-            parts = [x.strip() for x in text.split("|")]
-            if len(parts) != 3:
-                await reply_message(update, context, "❌ Format: `Chat_ID | Link | Name`\nExample:\n`-1001234567890 | https://t.me/mychannel | My Channel`")
+            parts = [x.strip() for x in text.split("|") if x.strip()]
+            if len(parts) == 1:
+                raw_cid = parts[0]
+                cid_norm = _normalize_fj_chat_id(raw_cid)
+                if isinstance(cid_norm, str) and cid_norm.startswith("@"):
+                    link = f"https://t.me/{cid_norm[1:]}"
+                    name = cid_norm[1:]
+                elif raw_cid.startswith(("http://", "https://", "t.me/", "telegram.me/")):
+                    link = _normalize_fj_link(raw_cid)
+                    slug = _link_public_slug(link)
+                    if not slug:
+                        await reply_message(update, context, "❌ Private link ke saath Chat ID bhi bhejein:\n`-1001234567890 | https://t.me/+InviteLink | Name`")
+                        return
+                    raw_cid = "@" + slug
+                    name = slug
+                else:
+                    await reply_message(update, context, "❌ Format:\n`@channelusername`\nya\n`Chat_ID | Link | Name`")
+                    return
+            elif len(parts) == 2:
+                raw_cid, link = parts[0], _normalize_fj_link(parts[1])
+                slug = _link_public_slug(link)
+                name = slug or str(raw_cid).lstrip("@")
+            elif len(parts) == 3:
+                raw_cid, link, name = parts[0], _normalize_fj_link(parts[1]), parts[2]
+            else:
+                await reply_message(update, context, "❌ Format:\n`@skylerdarkhub`\nya\n`@skylerdarkhub | https://t.me/skylerdarkhub | skylerdarkhub`")
                 return
-            raw_cid, link, name = parts[0], _normalize_fj_link(parts[1]), parts[2]
             if not link.startswith(("http://", "https://", "tg://")):
                 await reply_message(update, context, "❌ Link must start with `https://t.me/...`")
                 return
@@ -4530,14 +4582,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await reply_message(update, context, "❌ Chat ID must be numeric (e.g. `-1001234567890`) or `@username`.")
                 return
             status_note = ""
-            m, resolved_cid, err = await _resolve_and_check_member(context.bot, cid, context.bot.id)
+            m, resolved_cid, err = await _resolve_and_check_member(context.bot, cid, context.bot.id, link=link)
             if err is not None:
                 status_note = (
                     f"\n\n⚠️ <b>Warning:</b> Bot could not check this chat!\n"
                     f"<i>{html.escape(str(err)[:180])}</i>\n"
-                    f"👉 Make sure the bot is added as <b>Admin</b> and the Chat ID is correct."
+                    f"👉 Make sure the bot is added as <b>Admin</b> and the Chat ID is correct (don't use your personal User ID!)."
                 )
             else:
+                auto_fixed = str(resolved_cid) != str(cid)
                 cid = resolved_cid
                 st_raw = _extract_member_status(m)
                 if st_raw in ("administrator", "creator"):
@@ -4547,12 +4600,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         f"\n\n⚠️ <b>Warning:</b> Bot status is <code>{html.escape(st_raw)}</code> (not Admin).\n"
                         f"👉 Please promote the bot to <b>Admin</b>, otherwise verification will fail!"
                     )
+                if auto_fixed:
+                    status_note += f"\n🛠️ <i>Auto-corrected Chat ID to <code>{html.escape(str(cid))}</code> using channel link.</i>"
                 try:
                     chat = await context.bot.get_chat(cid)
                     if getattr(chat, "id", None) is not None:
                         cid = chat.id
                     title = getattr(chat, "title", "") or ""
                     uname = getattr(chat, "username", "") or ""
+                    if len(parts) == 1 and title:
+                        name = title
                     if title:
                         extra = f" (@{html.escape(uname)})" if uname else ""
                         status_note += f"\n📢 <b>Actual Chat:</b> {html.escape(title)}{extra}"
@@ -4566,10 +4623,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 except Exception:
                     pass
             js = load_force_joins()
-            # Update existing entry with same chat_id instead of duplicating
             replaced = False
             for existing in js:
-                if str(existing.get("chat_id")) == str(cid):
+                if str(existing.get("chat_id")) == str(cid) or (link and _normalize_fj_link(existing.get("link", "")).lower() == link.lower()):
                     existing["link"] = link; existing["name"] = name; existing["chat_id"] = cid
                     replaced = True; break
             if not replaced:
