@@ -48,6 +48,14 @@ DEFAULT_PREFIX_MODES = {
     "pak": "as_is", "aadhar": "as_is", "aadhar_to_pan": "as_is", "tg": "as_is", "family": "as_is",
 }
 
+DEFAULT_FORCE_JOINS = [
+    {
+        "chat_id": "@skylerdarkhub",
+        "link": "https://t.me/skylerdarkhub",
+        "name": "Skyler Dark Hub",
+    }
+]
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.getenv("DATA_DIR", BASE_DIR)
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -227,7 +235,55 @@ def load_query_log(): return load_json(QUERY_LOG_FILE, [])
 def save_query_log(d): save_json(QUERY_LOG_FILE, d)
 def load_custom_buttons(): return load_json(CUSTOM_BUTTONS_FILE, {})
 def save_custom_buttons(d): save_json(CUSTOM_BUTTONS_FILE, d)
-def load_force_joins(): return load_json(FORCE_JOIN_FILE, [])
+def _is_admin_user_id_mistake(raw_cid):
+    s = str(raw_cid).strip()
+    bad_ids = set()
+    for aid in ADMIN_IDS:
+        bad_ids.add(str(aid))
+        bad_ids.add(f"-100{aid}")
+        bad_ids.add(f"-{aid}")
+    return s in bad_ids
+
+def _sanitize_force_joins(entries):
+    if not isinstance(entries, list):
+        return [dict(x) for x in DEFAULT_FORCE_JOINS], True
+    cleaned = []
+    changed = False
+    for ch in entries:
+        if not isinstance(ch, dict):
+            changed = True
+            continue
+        item = dict(ch)
+        cid = item.get("chat_id", "")
+        link = str(item.get("link", "")).strip()
+        if _is_admin_user_id_mistake(cid):
+            slug_m = re.match(r'^https?://(?:t|telegram)\.me/([^/?#]+)', link, re.IGNORECASE)
+            if slug_m and not slug_m.group(1).startswith("+"):
+                item["chat_id"] = "@" + slug_m.group(1).strip()
+                changed = True
+            else:
+                changed = True
+                continue
+        if not item.get("link") and isinstance(item.get("chat_id"), str) and item["chat_id"].startswith("@"):
+            item["link"] = f"https://t.me/{item['chat_id'][1:]}"
+            changed = True
+        if not item.get("name"):
+            item["name"] = str(item.get("chat_id", "Channel")).lstrip("@") or "Channel"
+            changed = True
+        cleaned.append(item)
+    return cleaned, changed
+
+def load_force_joins():
+    data = load_json(FORCE_JOIN_FILE, None)
+    if data is None:
+        defaults = [dict(x) for x in DEFAULT_FORCE_JOINS]
+        save_json(FORCE_JOIN_FILE, defaults)
+        return defaults
+    cleaned, changed = _sanitize_force_joins(data)
+    if changed:
+        save_json(FORCE_JOIN_FILE, cleaned)
+    return cleaned
+
 def save_force_joins(d): save_json(FORCE_JOIN_FILE, d)
 def load_dm_perm(): return set(load_json(DM_PERMISSION_FILE, []))
 def save_dm_perm(d): save_json(DM_PERMISSION_FILE, list(d))
@@ -3833,15 +3889,42 @@ async def _notify_admins_fj_error(context, errors):
             pass
 
 async def verify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query; uid = q.from_user.id
+    q = update.callback_query; uid = q.from_user.id; user = q.from_user
     ok, missing, errors = await check_force_join_detailed(uid, context)
     if ok:
         await q.answer("✅ Verified!", show_alert=True)
+        pending_ref = context.user_data.pop("pending_ref", None)
+        users_before = load_all_users()
+        data_before = load_data()
+        is_new_user = (str(uid) not in users_before) and (str(uid) not in data_before)
+        if is_new_user and pending_ref and int(pending_ref) != uid:
+            await _award_referral_bonus(context, int(pending_ref), user)
+        track_user(user)
+        ud_all = load_data()
+        ud = get_user_data(uid, user.first_name)
+        ud["username"] = user.username or "NoUsername"
+        ud_all[str(uid)] = ud
+        save_data(ud_all)
         try:
-            await q.edit_message_text("✅ <b>Verified!</b> You can now use the bot.", parse_mode="HTML")
+            await q.edit_message_text("✅ <b>Verified!</b> You have joined the required channel.", parse_mode="HTML")
         except Exception:
             pass
-        await context.bot.send_message(chat_id=q.message.chat_id, text="👋 Welcome! Select any module below:", reply_markup=get_keyboard(uid))
+        credits = get_credits(uid)
+        safe_fname = html.escape(user.full_name or "User")
+        welcome_txt = (
+            f"╭───────────────────────╮\n"
+            f"│ 🔍 <b>LEAK DETECTOR OSINT</b>\n"
+            f"╰───────────────────────╯\n"
+            f"👤 <b>Welcome, {safe_fname}!</b>\n\n"
+            f"<blockquote>💰 <b>Available Credits:</b> <code>{credits}</code>\n"
+            f"⚡ <b>Billing:</b> 1 credit per successful search\n"
+            f"🛡️ <b>Failed / empty searches are FREE</b></blockquote>\n\n"
+            f"👇 <i>Select any module below to start:</i>"
+        )
+        try:
+            await context.bot.send_message(chat_id=q.message.chat_id, text=welcome_txt, parse_mode="HTML", reply_markup=get_keyboard(uid))
+        except Exception:
+            await context.bot.send_message(chat_id=q.message.chat_id, text="👋 Welcome! Select any module below:", reply_markup=get_keyboard(uid))
         return
     if missing:
         names = ", ".join(str(ch.get("name", "Channel")) for ch in missing[:4])
@@ -3860,69 +3943,82 @@ async def verify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if errors:
         await _notify_admins_fj_error(context, errors)
 
+async def _award_referral_bonus(context, referrer_id, new_user):
+    try:
+        ref_credits = get_referral_credits()
+        rd = load_data()
+        rid = str(referrer_id)
+        if rid not in rd:
+            rd[rid] = {"name": "Unknown", "bomb_credits": get_default_credits(), "username": None, "signup_credits_given": True, "signup_at": now_ist().isoformat()}
+        rd[rid]["bomb_credits"] = rd[rid].get("bomb_credits", 0) + ref_credits
+        rd[rid]["referral_count"] = rd[rid].get("referral_count", 0) + 1
+        save_data(rd)
+        refs = load_referrals()
+        refs.setdefault(rid, []).append({
+            "user_id": new_user.id,
+            "name": new_user.full_name,
+            "username": new_user.username or "N/A",
+            "at": now_ist().isoformat()
+        })
+        save_referrals(refs)
+        try:
+            await context.bot.send_message(
+                chat_id=referrer_id,
+                text=(f"🎉 *NEW REFERRAL!*\n━━━━━━━━━━━━━━━━━━━━\n"
+                      f"👤 *{new_user.full_name}* just joined via your link!\n"
+                      f"🆔 `{new_user.id}`\n🌐 @{new_user.username or 'N/A'}\n\n"
+                      f"💳 *+{ref_credits} credits added to your account!*"),
+                parse_mode="Markdown"
+            )
+        except Exception:
+            pass
+    except Exception as e:
+        logger.error(f"Referral credit error: {e}")
+
 # ==================== START ====================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user; uid = user.id
+    # Preserve referral argument before clearing pending actions
+    incoming_ref = None
+    if context.args and str(context.args[0]).startswith("ref_"):
+        ref_str = str(context.args[0])[4:]
+        if ref_str.isdigit() and int(ref_str) != uid:
+            incoming_ref = int(ref_str)
+    prev_pending_ref = context.user_data.get("pending_ref")
     clear_user_pending_actions(context)
+    pending_ref = incoming_ref if incoming_ref is not None else prev_pending_ref
 
-    users_before = load_all_users()
-    data_before = load_data()
-    is_new_user = (str(uid) not in users_before) and (str(uid) not in data_before)
-
-    if is_new_user and context.args:
-        arg = context.args[0]
-        if arg.startswith("ref_"):
-            ref_str = arg[4:]
-            if ref_str.isdigit():
-                referrer_id = int(ref_str)
-                if referrer_id != uid:
-                    try:
-                        ref_credits = get_referral_credits()
-                        rd = load_data()
-                        rid = str(referrer_id)
-                        if rid not in rd:
-                            rd[rid] = {"name": "Unknown", "bomb_credits": get_default_credits(), "username": None, "signup_credits_given": True, "signup_at": now_ist().isoformat()}
-                        rd[rid]["bomb_credits"] = rd[rid].get("bomb_credits", 0) + ref_credits
-                        rd[rid]["referral_count"] = rd[rid].get("referral_count", 0) + 1
-                        save_data(rd)
-                        refs = load_referrals()
-                        refs.setdefault(rid, []).append({
-                            "user_id": uid,
-                            "name": user.full_name,
-                            "username": user.username or "N/A",
-                            "at": now_ist().isoformat()
-                        })
-                        save_referrals(refs)
-                        try:
-                            await context.bot.send_message(
-                                chat_id=referrer_id,
-                                text=(f"🎉 *NEW REFERRAL!*\n━━━━━━━━━━━━━━━━━━━━\n"
-                                      f"👤 *{user.full_name}* just joined via your link!\n"
-                                      f"🆔 `{uid}`\n🌐 @{user.username or 'N/A'}\n\n"
-                                      f"💳 *+{ref_credits} credits added to your account!*"),
-                                parse_mode="Markdown"
-                            )
-                        except: pass
-                    except Exception as e:
-                        logger.error(f"Referral credit error: {e}")
-
-    track_user(user); track_group(update.effective_chat)
-    ud_all = load_data()
-    ud = get_user_data(uid, user.first_name)
-    ud["username"] = user.username or "NoUsername"
-    ud_all[str(uid)] = ud
-    save_data(ud_all)
+    track_group(update.effective_chat)
 
     mt = load_maintenance()
     if mt.get("enabled") and not is_admin(uid):
         await reply_message(update, context, mt.get("message", "🛠️ Maintenance."), include_user_tag=False); return
-    if not await enforce_force_join_message(update, context, heading="Verification Required!"):
-        return
     if uid in load_blocked():
         br = load_ban_reason().get(str(uid), "")
         msg = "⛔ **Blocked.**"
         if br: msg += f"\n\n📌 Reason: _{br}_"
         await reply_message(update, context, msg); return
+
+    # Enforce Force Join FIRST — before awarding referral/signup credits
+    if not await enforce_force_join_message(update, context, heading="Join Required to Start!"):
+        if pending_ref is not None:
+            context.user_data["pending_ref"] = pending_ref
+        return
+
+    context.user_data.pop("pending_ref", None)
+    users_before = load_all_users()
+    data_before = load_data()
+    is_new_user = (str(uid) not in users_before) and (str(uid) not in data_before)
+
+    if is_new_user and pending_ref is not None and int(pending_ref) != uid:
+        await _award_referral_bonus(context, int(pending_ref), user)
+
+    track_user(user)
+    ud_all = load_data()
+    ud = get_user_data(uid, user.first_name)
+    ud["username"] = user.username or "NoUsername"
+    ud_all[str(uid)] = ud
+    save_data(ud_all)
 
     if is_admin(uid):
         await reply_message(update, context,
@@ -4775,6 +4871,44 @@ async def approval_cleanup_loop():
         except Exception as e: logger.error(f"Cleanup: {e}")
         await asyncio.sleep(3600)
 
+async def ensure_default_force_joins_on_startup(bot):
+    joins = load_force_joins()
+    if not joins:
+        joins = [dict(x) for x in DEFAULT_FORCE_JOINS]
+        save_force_joins(joins)
+        logger.info("📢 Seeded default Force Join channel: @skylerdarkhub")
+    changed = False
+    for ch in joins:
+        raw_cid = ch.get("chat_id", "")
+        link = ch.get("link", "")
+        m, resolved_cid, err = await _resolve_and_check_member(bot, raw_cid, bot.id, link=link)
+        if err is not None:
+            logger.warning(
+                f"⚠️ Force Join startup check FAILED for {ch.get('name')} ({raw_cid} / {link}): {err} "
+                f"— make sure the bot is Admin in the channel!"
+            )
+            continue
+        bst = _extract_member_status(m)
+        if bst not in ("administrator", "creator"):
+            logger.warning(
+                f"⚠️ Force Join bot is NOT Admin in {ch.get('name')} ({resolved_cid}) — status={bst}. "
+                f"Promote the bot to Admin or verification will fail!"
+            )
+        else:
+            logger.info(f"✅ Force Join verified: {ch.get('name')} ({resolved_cid}) — bot status={bst}")
+        try:
+            chat = await bot.get_chat(resolved_cid)
+            canon_id = getattr(chat, "id", resolved_cid)
+            if str(canon_id) != str(raw_cid):
+                ch["chat_id"] = canon_id
+                changed = True
+        except Exception:
+            if str(resolved_cid) != str(raw_cid):
+                ch["chat_id"] = resolved_cid
+                changed = True
+    if changed:
+        save_force_joins(joins)
+
 async def post_init(application: Application):
     await application.bot.set_my_commands([
         BotCommand("start", "Launch bot & refresh menu"),
@@ -4783,12 +4917,14 @@ async def post_init(application: Application):
         BotCommand("removecredits", "Admin: Remove credits"),
     ])
     sync_all_users()
+    await ensure_default_force_joins_on_startup(application.bot)
     await get_aio_session(); asyncio.create_task(approval_cleanup_loop())
     flat_btns = [b for row in build_main_buttons(0) for b in row]
     hidden_btns = sorted(load_hidden_buttons())
     logger.info(
         f"✅ Leak Detector Bot initialized (DATA_DIR={DATA_DIR}, users={len(load_all_users())}, "
-        f"menu_buttons={len(flat_btns)}, aadhar_to_pan={'🔄 Aadhar To Pan' in flat_btns}, hidden={hidden_btns})"
+        f"menu_buttons={len(flat_btns)}, aadhar_to_pan={'🔄 Aadhar To Pan' in flat_btns}, "
+        f"force_joins={len(load_force_joins())}, hidden={hidden_btns})"
     )
 
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
