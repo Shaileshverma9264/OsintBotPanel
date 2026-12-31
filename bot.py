@@ -38,6 +38,7 @@ DEFAULT_APIS = {
     "gst": "https://gstlookup.hideme.eu.org/?gstNumber={}",
     "pan_to_gst": "https://pantogstlookupapi.onrender.com/api/search?keyword=",
     "ifsc": "https://altaf-api-maker.base44.app/functions/lookup?tool=ifsc&key=Skynow&q=",
+    "pincode": "https://altaf-api-maker.base44.app/functions/lookup?tool=pincode&key=Skynow&q=",
     "tower": "https://viraj-number-to-tower-location.vercel.app/api/trace?number={}&key=virajapis2026",
     "rc_pdf": "https://rc-pdf-rax.vercel.app/rcimg?vehicle=",
 }
@@ -72,7 +73,7 @@ ADMIN_PERMS_FILE=_data_path("admin_permissions.json"); GROUP_TRACK_FILE=_data_pa
 BOMB_APIS_FILE=_data_path("bomb_apis.json"); HIDDEN_BUTTONS_FILE=_data_path("hidden_buttons.json"); LINK_BUTTONS_FILE=_data_path("link_buttons.json")
 PAYMENT_FILE=_data_path("payment_methods.json"); APPROVALS_FILE=_data_path("approvals.json"); PAYMENT_VERIFY_FILE=_data_path("payment_verify.json")
 PREMIUM_PENDING_FILE=_data_path("premium_pending.json"); CONFIG_FILE=_data_path("bot_config.json"); PREFIX_MODES_FILE=_data_path("prefix_modes.json")
-REFERRAL_FILE=_data_path("referrals.json"); REDEEM_FILE=_data_path("redeem_codes.json")
+REFERRAL_FILE=_data_path("referrals.json"); REDEEM_FILE=_data_path("redeem_codes.json"); SESSIONS_FILE=_data_path("user_sessions.json")
 
 RC_CACHE = {}; RC_CACHE_LOCK = threading.Lock(); RC_CACHE_MAX_AGE = 3600
 def cleanup_rc_cache():
@@ -333,6 +334,36 @@ def load_premium_pending(): return load_json(PREMIUM_PENDING_FILE, {})
 def save_premium_pending(d): save_json(PREMIUM_PENDING_FILE, d)
 def load_referrals(): return load_json(REFERRAL_FILE, {})
 def save_referrals(d): save_json(REFERRAL_FILE, d)
+def load_sessions(): return load_json(SESSIONS_FILE, {})
+def save_sessions(d): save_json(SESSIONS_FILE, d)
+
+def set_active_lookup(context, uid, lookup_type):
+    context.user_data["__uid"] = int(uid)
+    context.user_data["lookup_type"] = lookup_type
+    s = load_sessions()
+    s[str(uid)] = {"lookup_type": lookup_type, "updated_at": time.time()}
+    save_sessions(s)
+
+def get_active_lookup(context, uid):
+    context.user_data["__uid"] = int(uid)
+    lt = context.user_data.get("lookup_type")
+    if lt:
+        return lt
+    s = load_sessions().get(str(uid))
+    if isinstance(s, dict) and s.get("lookup_type"):
+        if time.time() - float(s.get("updated_at", 0)) < 7200:
+            context.user_data["lookup_type"] = s["lookup_type"]
+            return s["lookup_type"]
+    return None
+
+def clear_active_lookup(context, uid=None):
+    context.user_data.pop("lookup_type", None)
+    target_uid = uid if uid is not None else context.user_data.get("__uid")
+    if target_uid is not None:
+        s = load_sessions()
+        if str(target_uid) in s:
+            s.pop(str(target_uid), None)
+            save_sessions(s)
 def load_redeem_codes(): return load_json(REDEEM_FILE, {})
 def save_redeem_codes(d): save_json(REDEEM_FILE, d)
 
@@ -938,6 +969,13 @@ DEFAULT_PROMPTS = {
         "📥 Instant PDF/Image download buttons\n\n"
         "✍️ _Send now (or type /cancel):_"
     ),
+    "pincode": (
+        "📮 *PINCODE INFO*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 *Input:* 6-digit Indian Pincode\n"
+        "📝 *Example:* `110001`\n\n"
+        "✍️ _Send now (or type /cancel):_"
+    ),
 }
 def get_button_prompt(b): return load_per_button().get("prompts", {}).get(b, DEFAULT_PROMPTS.get(b, "📝 Send the required input:"))
 def set_button_prompt(b, p): d = load_per_button(); d.setdefault("prompts", {})[b] = p; save_per_button(d)
@@ -948,7 +986,7 @@ def build_api_url(t, inp):
     placeholders = (
         "{}", "{input}", "{phone}", "{mobile}", "{num}", "{number}",
         "{aadhar}", "{aadhaar}", "{ifsc}", "{pan}", "{upi}", "{rc}", "{vehicle}",
-        "{query}", "{q}", "{keyword}", "{gst}", "{gstin}",
+        "{query}", "{q}", "{keyword}", "{gst}", "{gstin}", "{pincode}", "{pin}",
         "{username}", "{user}", "{handle}", "{id}", "{ip}", "{domain}",
         "{email}", "{name}", "{code}", "{value}", "{search}", "{text}", "{target}", "{term}",
     )
@@ -1475,7 +1513,7 @@ def build_main_buttons(user_id):
         ["🚗 Vehicle Info", "📄 RC to PDF"],
         ["📸 Instagram Info", "✈️ Telegram OSINT"],
         ["🌍 IP Info", "👨‍👩‍👧 Family Info"],
-        ["🇵🇰 Pak Number"],
+        ["🇵🇰 Pak Number", "📮 Pincode Info"],
         # ── Dedicated full-width action button ──
         ["💣 Call/SMS Bomb"],
     ]
@@ -1519,6 +1557,7 @@ BUTTON_LOOKUP_MAP = {
     "🌍 IP Info": "ip",
     "👨‍👩‍👧 Family Info": "family",
     "🇵🇰 Pak Number": "pak",
+    "📮 Pincode Info": "pincode",
 }
 BUTTON_LOOKUP_ALIASES = {
     # Legacy cached keyboard compatibility
@@ -1554,6 +1593,10 @@ BUTTON_LOOKUP_ALIASES = {
     "PAN To GST": "pan_to_gst",
     "pan to gst": "pan_to_gst",
     "📡 Call Tower Lookup": "tower",
+    "📮 Pincode Lookup": "pincode",
+    "Pincode Info": "pincode",
+    "pincode info": "pincode",
+    "pincode": "pincode",
 }
 LOOKUP_TO_DISPLAY = {v: k for k, v in BUTTON_LOOKUP_MAP.items()}
 
@@ -1667,6 +1710,7 @@ def clear_user_pending_actions(context):
     ]
     for k in keys:
         context.user_data.pop(k, None)
+    clear_active_lookup(context)
 
 def get_bot_management_menu():
     dm_s = "ON" if load_dm_mode().get("enabled", True) else "OFF"
@@ -2774,6 +2818,32 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No bank branch found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
+                return
+
+        elif lookup_type == "pincode":
+            c = re.sub(r'[^0-9]', '', input_text.strip())
+            display_query = c or input_text.strip(); title = "PINCODE INFO"; emoji = "📮"
+            if not c.isdigit() or len(c) != 6:
+                await safe_edit_html(loading, "❌ <b>Invalid Pincode.</b> Send a 6-digit Indian pincode (e.g. <code>110001</code>).")
+                return
+            r = await async_fetch(build_api_url(get_api_url('pincode'), c), timeout=25)
+            d, err = _safe_parse_json(r)
+            if err:
+                await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
+                return
+            if isinstance(d, dict):
+                if _is_error_response(d):
+                    msg = _extract_error_msg(d, "No pincode details found.")
+                    await safe_edit_html(loading, f"⚠️ <b>Pincode Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            elif isinstance(d, list):
+                d = clean_response_data(d, lookup_type)
+            if not _has_real_data(d):
+                await safe_edit_html(loading, f"⚠️ <b>No pincode details found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
                 return
 
         elif lookup_type == "tower":
@@ -4190,6 +4260,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if ref_str.isdigit() and int(ref_str) != uid:
             incoming_ref = int(ref_str)
     prev_pending_ref = context.user_data.get("pending_ref")
+    context.user_data["__uid"] = uid
     clear_user_pending_actions(context)
     pending_ref = incoming_ref if incoming_ref is not None else prev_pending_ref
 
@@ -4337,6 +4408,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ==================== HANDLE MESSAGE ====================
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user; uid = user.id
+    context.user_data["__uid"] = uid
     chat_type = update.effective_chat.type
     text = update.message.text.strip() if update.message.text else ""
     track_user(user); track_group(update.effective_chat)
@@ -5008,21 +5080,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         active_bombs[uid] = asyncio.create_task(bomb_loop(update, context, phone, msg))
         return
 
-    if context.user_data.get("lookup_type"):
-        lt = context.user_data.pop("lookup_type", None)
-        if not lt: return
-        await perform_lookup(update, context, lt, text); return
+    active_lt = get_active_lookup(context, uid)
+    if active_lt:
+        set_active_lookup(context, uid, active_lt)
+        await perform_lookup(update, context, active_lt, text); return
 
     matched_lt = resolve_lookup_button(text)
     if matched_lt:
-        context.user_data["lookup_type"] = matched_lt
+        set_active_lookup(context, uid, matched_lt)
         await reply_message(update, context, get_button_prompt(matched_lt)); return
 
     cb = load_custom_buttons()
     cb_key = resolve_dict_button(text, cb)
     if cb_key:
         if cb[cb_key].get("api"):
-            context.user_data["lookup_type"] = f"custom_{cb_key}"
+            set_active_lookup(context, uid, f"custom_{cb_key}")
             prompt = cb[cb_key].get("prompt") or get_button_prompt(f"custom_{cb_key}")
             await reply_message(update, context, prompt if prompt != "📝 Send the required input:" else f"⚙️ **{cb_key}**\n\nSend input:")
         else: await reply_message(update, context, f"⚙️ **{cb_key}** – Info-only.")
@@ -5178,11 +5250,13 @@ async def post_init(application: Application):
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
+    context.user_data["__uid"] = uid
     clear_user_pending_actions(context)
     await reply_message(update, context, "🚫 **Action cancelled.**", reply_markup=get_keyboard(uid), include_user_tag=False)
 
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user; uid = user.id
+    context.user_data["__uid"] = uid
     clear_user_pending_actions(context)
     track_user(user); track_group(update.effective_chat)
     mt = load_maintenance()
