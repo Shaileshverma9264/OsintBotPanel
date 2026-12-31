@@ -24,7 +24,7 @@ RESTRICTED_IDS = []
 DEFAULT_APIS = {
     "phone": "https://api.darknetwork.site/index.php?api=api_589a37&key=key_dee960cd573af10b5fd45f3025590874&q=",
     "hi_tek": "https://api.darknetwork.site/index.php?api=api_589a37&key=key_dee960cd573af10b5fd45f3025590874&q=",
-    "pan": "https://api.sarkariallupdates.com/api?=pan2dob_name&key=30day&pan2dob_name=",
+    "pan": "https://altaf-api-maker.base44.app/functions/lookup?tool=pan2info&key=Pandky&q=",
     "vehicle": "https://api.darknetwork.site/index.php?api=api_083340&key=key_f55862377f203ac29ecfd3a528f0b671&q=",
     "vehicle2": "https://api.darknetwork.site/index.php?api=api_22de77&key=key_dc18177785954410ee23f5b677e31181&q=",
     "upi": "https://api.darknetwork.site/index.php?api=api_009cb0&key=key_e610af2e4f885d148740c542de1b00b9&q=",
@@ -34,10 +34,10 @@ DEFAULT_APIS = {
     "tg": "https://dark-info.site/tg/api.php?key=Tg-to+number&num=",
     "aadhar": "https://anurixx-gift-number.vercel.app/api?num=",
     "aadhar_to_pan": "http://87.76.199.195:5020/aadhaar-to-pan?key=50-demo-hit&aadhaar=",
-    "instagram": "https://viraj-insta-username-to-profile.vercel.app/api/profile?username={}&key=virajapis2026",
+    "instagram": "https://altaf-api-maker.base44.app/functions/lookup?tool=instainfo&key=Instasky&q=",
     "gst": "https://gstlookup.hideme.eu.org/?gstNumber={}",
     "pan_to_gst": "https://pantogstlookupapi.onrender.com/api/search?keyword=",
-    "ifsc": "https://api.sarkariallupdates.com/api?=ifse&key=30day&ifse=",
+    "ifsc": "https://altaf-api-maker.base44.app/functions/lookup?tool=ifsc&key=Skynow&q=",
     "tower": "https://viraj-number-to-tower-location.vercel.app/api/trace?number={}&key=virajapis2026",
     "rc_pdf": "https://rc-pdf-rax.vercel.app/rcimg?vehicle=",
 }
@@ -1240,8 +1240,8 @@ async def enforce_force_join_message(update, context, heading="Verification Requ
     fj_ok, fj_missing, fj_errors = await check_force_join_detailed(user.id, context)
     if fj_ok:
         return True
-    clear_user_pending_actions(context)
     if fj_missing:
+        clear_user_pending_actions(context)
         names = "\n".join(f"• <b>{html.escape(str(ch.get('name', 'Channel')))}</b>" for ch in fj_missing)
         txt = (
             f"⚠️ <b>{html.escape(heading)}</b>\n"
@@ -1271,8 +1271,8 @@ async def enforce_force_join_callback(q, context):
     fj_ok, fj_missing, fj_errors = await check_force_join_detailed(uid, context)
     if fj_ok:
         return True
-    clear_user_pending_actions(context)
     if fj_missing:
+        clear_user_pending_actions(context)
         names = ", ".join(str(ch.get("name", "Channel")) for ch in fj_missing[:4])
         await q.answer(f"❌ Please join first:\n{names}", show_alert=True)
         try:
@@ -1467,7 +1467,6 @@ BUTTON_LOOKUP_ALIASES = {
     "Osint Search": "vehicle2",
     "📱 Hi Tek": "hi_tek",
     "🆔 Aadhar": "aadhar",
-    "🪪 Aadhaar To Name": "aadhar_to_pan",
     "🪪 Aadhar To Name": "aadhar_to_pan",
     "Aadhar To Name": "aadhar_to_pan",
     "Aadhaar To Name": "aadhar_to_pan",
@@ -1507,13 +1506,92 @@ ALL_MAIN_BUTTON_TEXTS = set(BUTTON_LOOKUP_MAP.keys()) | set(BUTTON_LOOKUP_ALIASE
     "👤 Owner", "ℹ️ Bot Help", "🛠️ Bot Management",
 }
 
+def _norm_btn_text(text):
+    if not text:
+        return ""
+    s = str(text)
+    s = re.sub(r'[\u200b\u200c\u200d\ufeff\ufe0e\ufe0f]', '', s)
+    s = re.sub(r'\s+', ' ', s).strip().lower()
+    return s
+
+def _btn_label_only(text):
+    s = _norm_btn_text(text)
+    # Strip leading emojis/symbols so variant emojis still match cleanly
+    s = re.sub(r'^[^a-z0-9]+', '', s).strip()
+    return s
+
+_NORM_LOOKUP_MAP = {}
+_LABEL_LOOKUP_MAP = {}
+for _k, _v in list(BUTTON_LOOKUP_MAP.items()) + list(BUTTON_LOOKUP_ALIASES.items()):
+    _nk = _norm_btn_text(_k)
+    if _nk and _nk not in _NORM_LOOKUP_MAP:
+        _NORM_LOOKUP_MAP[_nk] = _v
+    _lk = _btn_label_only(_k)
+    if _lk and _lk not in _LABEL_LOOKUP_MAP:
+        _LABEL_LOOKUP_MAP[_lk] = _v
+
+_UTILITY_BUTTON_LABELS = {
+    "refer & earn": "refer",
+    "refer and earn": "refer",
+    "redeem code": "redeem",
+    "contact owner": "owner",
+    "owner": "owner",
+    "help & guide": "help",
+    "bot help": "help",
+    "help": "help",
+    "my account": "account",
+    "account": "account",
+    "admin panel": "admin",
+    "bot management": "admin",
+    "call/sms bomb": "bomb",
+    "stop bomb": "stop_bomb",
+}
+
+def resolve_lookup_button(text):
+    if not text:
+        return None
+    if text in BUTTON_LOOKUP_MAP:
+        return BUTTON_LOOKUP_MAP[text]
+    if text in BUTTON_LOOKUP_ALIASES:
+        return BUTTON_LOOKUP_ALIASES[text]
+    nt = _norm_btn_text(text)
+    if nt in _NORM_LOOKUP_MAP:
+        return _NORM_LOOKUP_MAP[nt]
+    lt = _btn_label_only(text)
+    if lt in _LABEL_LOOKUP_MAP:
+        return _LABEL_LOOKUP_MAP[lt]
+    return None
+
+def resolve_utility_button(text):
+    if not text:
+        return None
+    lt = _btn_label_only(text)
+    return _UTILITY_BUTTON_LABELS.get(lt)
+
+def resolve_dict_button(text, mapping):
+    if not text or not mapping:
+        return None
+    if text in mapping:
+        return text
+    nt = _norm_btn_text(text)
+    lt = _btn_label_only(text)
+    for k in mapping.keys():
+        if _norm_btn_text(k) == nt:
+            return k
+    if lt:
+        for k in mapping.keys():
+            if _btn_label_only(k) == lt:
+                return k
+    return None
+
 def is_menu_button(text):
     if not text: return False
     t = text.strip()
     if t.startswith("/"): return True
     if t.lower() in ("cancel", "/cancel"): return True
-    if t in BUTTON_LOOKUP_MAP or t in BUTTON_LOOKUP_ALIASES or t in ALL_MAIN_BUTTON_TEXTS: return True
-    if t in load_custom_buttons() or t in load_link_buttons(): return True
+    if resolve_lookup_button(t) or resolve_utility_button(t): return True
+    if resolve_dict_button(t, load_custom_buttons()): return True
+    if resolve_dict_button(t, load_link_buttons()): return True
     return False
 
 def clear_user_pending_actions(context):
@@ -2517,7 +2595,14 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if isinstance(d, dict):
+                if (d.get("error") or d.get("success") is False or d.get("status") in (False, "error", "fail", "failed")) and not d.get("data"):
+                    msg = str(d.get("error") or d.get("message") or "Profile not found.")
+                    await safe_edit_html(loading, f"⚠️ <b>Profile not found</b> for <code>@{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                if "data" in d and isinstance(d["data"], dict):
+                    d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>Profile not found</b> for <code>@{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -4136,16 +4221,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await reply_message(update, context, "🚫 **Action cancelled.**", reply_markup=get_keyboard(uid), include_user_tag=False)
         return
 
+    util_btn = resolve_utility_button(text)
+
     if is_menu_button(text):
         clear_user_pending_actions(context)
 
     # Referral accessible without approval
-    if text == "🔗 Refer & Earn":
+    if util_btn == "refer":
         await show_referral_message(update, context, uid)
         return
 
     # Redeem Code accessible without approval
-    if text == "🎟️ Redeem Code":
+    if util_btn == "redeem":
         context.user_data["awaiting_redeem"] = True
         await reply_message(update, context,
             "🎟️ *REDEEM CODE*\n"
@@ -4744,7 +4831,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("admin_action"); d = load_dm_perm(); d.discard(int(text)); save_dm_perm(d)
             await reply_message(update, context, f"🔒 DM revoked."); return
 
-    if text == "🛑 Stop Bomb":
+    if util_btn == "stop_bomb":
         if uid in active_bombs:
             context.user_data["stop_bomb"] = True
             await reply_message(update, context, "🛑 Stopping...", reply_markup=get_keyboard(uid))
@@ -4771,28 +4858,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lt = context.user_data.pop("lookup_type")
         await perform_lookup(update, context, lt, text); return
 
-    if text in BUTTON_LOOKUP_MAP or text in BUTTON_LOOKUP_ALIASES:
-        lt = BUTTON_LOOKUP_MAP.get(text) or BUTTON_LOOKUP_ALIASES.get(text)
-        context.user_data["lookup_type"] = lt
-        await reply_message(update, context, get_button_prompt(lt)); return
+    matched_lt = resolve_lookup_button(text)
+    if matched_lt:
+        context.user_data["lookup_type"] = matched_lt
+        await reply_message(update, context, get_button_prompt(matched_lt)); return
 
     cb = load_custom_buttons()
-    if text in cb:
-        if cb[text].get("api"):
-            context.user_data["lookup_type"] = f"custom_{text}"
-            prompt = cb[text].get("prompt") or get_button_prompt(f"custom_{text}")
-            await reply_message(update, context, prompt if prompt != "📝 Send the required input:" else f"⚙️ **{text}**\n\nSend input:")
-        else: await reply_message(update, context, f"⚙️ **{text}** – Info-only.")
+    cb_key = resolve_dict_button(text, cb)
+    if cb_key:
+        if cb[cb_key].get("api"):
+            context.user_data["lookup_type"] = f"custom_{cb_key}"
+            prompt = cb[cb_key].get("prompt") or get_button_prompt(f"custom_{cb_key}")
+            await reply_message(update, context, prompt if prompt != "📝 Send the required input:" else f"⚙️ **{cb_key}**\n\nSend input:")
+        else: await reply_message(update, context, f"⚙️ **{cb_key}** – Info-only.")
         return
 
     lb_all = load_link_buttons()
-    if text in lb_all:
-        e = lb_all[text]; kb = [[InlineKeyboardButton(e.get("btn_text", "Open Link"), url=e["url"])]]
+    lb_key = resolve_dict_button(text, lb_all)
+    if lb_key:
+        e = lb_all[lb_key]; kb = [[InlineKeyboardButton(e.get("btn_text", "Open Link"), url=e["url"])]]
         try: await update.message.reply_text(e.get("message", "Click below:"), reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown", disable_web_page_preview=True)
         except: await update.message.reply_text(e.get("message", "Click below:"), reply_markup=InlineKeyboardMarkup(kb), disable_web_page_preview=True)
         return
 
-    if text in ("👑 Contact Owner", "👤 Owner"):
+    if util_btn == "owner":
         cfg = load_config()
         o_uname = cfg.get('owner_username', 'Skyler7565').lstrip('@')
         o_disp = html.escape(cfg.get('owner_display', f'@{o_uname}'))
@@ -4807,7 +4896,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"<blockquote>👤 <b>Owner:</b> <a href=\"https://t.me/{o_u_html}\">{o_disp}</a></blockquote>\n\n"
             f"<i>Tap the button below to message directly.</i>",
             reply_markup=kb, parse_mode="HTML")
-    elif text in ("ℹ️ Help & Guide", "ℹ️ Bot Help"):
+    elif util_btn == "help":
         await reply_message(update, context,
             f"╭───────────────────────╮\n"
             f"│ ℹ️ <b>HELP &amp; MODULES GUIDE</b>\n"
@@ -4822,7 +4911,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"❌ <b>Cancel:</b> Type <code>/cancel</code> anytime</blockquote>"
             f"{powered_by_html(prefix=chr(10)*2)}",
             reply_markup=get_keyboard(uid), parse_mode="HTML")
-    elif text == "👤 My Account":
+    elif util_btn == "account":
         s = "✅ Approved (Unlimited)" if is_user_approved(uid) else "💳 Credit-Based"
         if is_admin(uid): s = "👑 Administrator"
         if uid in load_blocked(): s = "🚫 Blocked"
@@ -4843,14 +4932,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"💰 <b>Credits:</b> <code>{get_credits(uid)}</code>\n"
             f"🔗 <b>Referrals:</b> <code>{refs_count}</code></blockquote>",
             reply_markup=get_keyboard(uid), parse_mode="HTML")
-    elif text in ("🛠️ Admin Panel", "🛠️ Bot Management") and is_admin(uid):
-        await reply_message(update, context, get_admin_panel_header(), reply_markup=get_cached_menu(), include_user_tag=False)
-    elif text == "💣 Call/SMS Bomb":
+    elif util_btn == "admin":
+        if is_admin(uid):
+            await reply_message(update, context, get_admin_panel_header(), reply_markup=get_cached_menu(), include_user_tag=False)
+        else:
+            await reply_message(update, context, "🚫 *Admin access required.*", reply_markup=get_keyboard(uid))
+    elif util_btn == "bomb":
         if not perm and get_credits(uid) <= 0:
             await show_approval_required(update); return
         context.user_data["bomb_mode"] = True
         await reply_message(update, context, "💣 *CALL / SMS BOMB*\n━━━━━━━━━━━━━━━━━━━━\n🎯 Send a 10-digit target number (or `/cancel`):")
     else:
+        logger.info(f"unmatched_message | uid={uid} | is_admin={is_admin(uid)} | chat={chat_type} | text={text!r}")
         await reply_message(update, context, "⚠️ *Please select a module from the menu below.*", reply_markup=get_keyboard(uid))
 
 # ==================== CHAT MEMBER ====================
