@@ -533,25 +533,70 @@ async def async_fetch(url, headers=None, timeout=15):
             return FetchResponse(r.status, await r.text())
     except Exception as e: logger.debug(f"fetch: {e}"); return FetchResponse(0, "")
 
+_API_META_KEYS = {
+    'status','success','message','msg','error','error_code','req_left','req_total',
+    'credit','credits','developer','note','notes','notice','api','apikey','cached','cache',
+    'count','total','status_code','response_time_seconds','response_time',
+    'response_time_ms','duration_ms','response_format','result_type','usage_tracked',
+    'from_cache','cached_at','no_results','source','powered_by','owner','author',
+    'code','http_code','timestamp','file','tool'
+}
+
+def _extract_error_msg(d, default="No data found."):
+    if not isinstance(d, dict):
+        return default
+    err = d.get("error")
+    if isinstance(err, dict):
+        msg = err.get("message") or err.get("msg") or err.get("detail") or err.get("code")
+        if msg:
+            return str(msg)
+    elif isinstance(err, str) and err.strip():
+        return err.strip()
+    for k in ("message", "msg", "detail", "reason"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    if isinstance(d.get("raw_response"), str):
+        try:
+            sub = json.loads(d["raw_response"])
+            if isinstance(sub, dict):
+                e_list = sub.get("data", {}).get("errors", []) if isinstance(sub.get("data"), dict) else []
+                if e_list and isinstance(e_list[0], dict) and e_list[0].get("message"):
+                    return str(e_list[0]["message"])
+        except Exception:
+            pass
+    return default
+
+def _is_error_response(d):
+    if not isinstance(d, dict):
+        return False
+    has_payload = bool(d.get("data") or d.get("result") or d.get("results") or d.get("records"))
+    if has_payload:
+        return False
+    if d.get("success") is False:
+        return True
+    if d.get("status") in (False, "error", "fail", "failed"):
+        return True
+    if d.get("error"):
+        return True
+    return False
+
 def _has_real_data(d):
     if isinstance(d, list):
         return any(_has_real_data(item) if isinstance(item, (dict, list)) else bool(str(item).strip()) for item in d if item is not None)
     if not isinstance(d, dict) or not d: return False
     if d.get("no_results") is True: return False
-    if d.get("status") in ("error", "fail", "failed", False) and not (d.get("data") or d.get("result") or d.get("results") or d.get("records")):
+    if _is_error_response(d):
         return False
-    if d.get("success") is False and not (d.get("data") or d.get("result") or d.get("results") or d.get("records")):
-        return False
-    meta_keys = {
-        'status','success','message','msg','error','error_code','req_left','req_total',
-        'credit','credits','developer','note','notes','api','apikey','cached','cache',
-        'count','total','status_code','response_time_seconds','response_time',
-        'response_time_ms','usage_tracked','from_cache','cached_at','no_results',
-        'source','powered_by','owner','author','code','http_code','timestamp'
-    }
+    meta_keys = _API_META_KEYS
+    is_api_wrapper = any(wk in d for wk in ("tool", "result", "response_format", "result_type", "duration_ms"))
     for k, v in d.items():
         kl = str(k).lower().strip()
         if kl in meta_keys or 'powered by' in kl or 'api_key' in kl or 'apikey' in kl: continue
+        if kl == "query":
+            if is_api_wrapper: continue
+            other_real = [ok for ok, ov in d.items() if str(ok).lower().strip() not in meta_keys and str(ok).lower().strip() != "query" and ov not in (None, '', [], {}, False)]
+            if not other_real: continue
         if v in (None, '', [], {}, False): continue
         if isinstance(v, (int, float)) and v == 0: continue
         if kl == "raw_response" and isinstance(v, str):
@@ -607,9 +652,10 @@ def set_api_override(bk_key, new_url):
 
 def undo_api_override(bk_key):
     ov = load_api_overrides(); bk = load_api_backup()
-    if bk_key in ov: ov.pop(bk_key); save_api_overrides(ov)
-    if bk_key in bk: bk.pop(bk_key); save_api_backup(bk); return True
-    return False
+    removed = False
+    if bk_key in ov: ov.pop(bk_key); save_api_overrides(ov); removed = True
+    if bk_key in bk: bk.pop(bk_key); save_api_backup(bk); removed = True
+    return removed
 
 def track_button_use(button_key):
     s = load_stats(); s[button_key] = s.get(button_key, 0) + 1; save_stats(s)
@@ -630,12 +676,12 @@ def check_flood(uid, query):
 
 # ==================== HIDDEN FIELDS ====================
 DEFAULT_HIDDEN = [
-    "req_left","req_total","expiry","cached","cache","credit","credits","note","notes","support",
+    "req_left","req_total","expiry","cached","cache","credit","credits","note","notes","notice","support",
     "description","desc","title","website","site","status","buy apis","buy_apis","buy","developer",
     "Developer","DEVELOPER","owner","Owner","OWNER","author","Author","AUTHOR","developer name",
     "powered by","Powered By","Powered by","apikey","api_key","API Key","API_KEY","viraj","Viraj",
     "viraj_prajapati","Viraj_Prajapati","abhigyan","Abhigyan","dark-info.site","hittadmin","success_count",
-    "fail_count","error_count","inputed number","Inputed Number"
+    "fail_count","error_count","inputed number","Inputed Number","response_format","result_type","duration_ms","file","tool"
 ]
 
 def load_hidden_fields():
@@ -899,12 +945,25 @@ def set_button_prompt(b, p): d = load_per_button(); d.setdefault("prompts", {})[
 def is_admin(user_id): return user_id in ADMIN_IDS or user_id in load_extra_admins()
 def build_api_url(t, inp):
     enc = quote(str(inp).strip(), safe="@._-:")
-    for ph in ("{}", "{input}", "{phone}", "{aadhar}", "{aadhaar}", "{ifsc}", "{pan}", "{upi}", "{rc}", "{vehicle}", "{query}", "{q}", "{keyword}", "{gst}"):
+    placeholders = (
+        "{}", "{input}", "{phone}", "{mobile}", "{num}", "{number}",
+        "{aadhar}", "{aadhaar}", "{ifsc}", "{pan}", "{upi}", "{rc}", "{vehicle}",
+        "{query}", "{q}", "{keyword}", "{gst}", "{gstin}",
+        "{username}", "{user}", "{handle}", "{id}", "{ip}", "{domain}",
+        "{email}", "{name}", "{code}", "{value}", "{search}", "{text}", "{target}", "{term}",
+    )
+    for ph in placeholders:
         if ph in t:
             return t.replace(ph, enc)
+    # Generic fallback for any other single-word {placeholder}
+    if re.search(r'\{[a-zA-Z_][a-zA-Z0-9_]*\}', t):
+        return re.sub(r'\{[a-zA-Z_][a-zA-Z0-9_]*\}', lambda _: enc, t, count=1)
     tr = t.rstrip()
     if tr.endswith(('=', '&', '?/')): return tr + enc
     if re.search(r'[?&][^=&]+=$', tr): return tr + enc
+    # Trailing path slash (e.g. https://example.com/api/lookup/)
+    if tr.endswith('/') and '?' not in tr and re.match(r'^https?://[^/]+/.+/$', tr):
+        return tr + enc
     return t
 
 def track_user(user):
@@ -1742,7 +1801,7 @@ def get_admin_panel_header():
 
 def get_back_keyboard(): return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Panel", callback_data="admin_back")]])
 
-def button_selector_keyboard(prefix):
+def button_selector_keyboard(prefix, include_global=True):
     items = list(BUTTON_LOOKUP_MAP.items())
     kb = []
     for i in range(0, len(items), 2):
@@ -1756,7 +1815,8 @@ def button_selector_keyboard(prefix):
         if i + 1 < len(cnames):
             row.append(InlineKeyboardButton(f"⚙️ {cnames[i+1]}", callback_data=f"{prefix}:custom_{cnames[i+1]}"))
         kb.append(row)
-    kb.append([InlineKeyboardButton("🌍 GLOBAL (All Buttons)", callback_data=f"{prefix}:__global__")])
+    if include_global:
+        kb.append([InlineKeyboardButton("🌍 GLOBAL (All Buttons)", callback_data=f"{prefix}:__global__")])
     kb.append([InlineKeyboardButton("🔙 Back to Panel", callback_data="admin_back")])
     return InlineKeyboardMarkup(kb)
 
@@ -1932,6 +1992,8 @@ def clean_response_data(data, button=None):
         "tg id to num", "family-info", "this is demo", "sample data", "abhigyan",
         "viraj", "dark-info.site", "darknetwork.site", "hittadmin", "https://t.me/",
         "apikey", "api key", "powered by", "buy apis", "ifsc-info", "gst-to-info", "bizft",
+        "altaf", "your_father_786k", "provided for educational and research purposes",
+        "dm on telegram to buy api",
     ]
     cleaned = {}
     for k, v in data.items():
@@ -2067,21 +2129,24 @@ def _unwrap_records(data):
     if not isinstance(data, dict):
         return [data], {}
     list_keys = ("data", "results", "result", "records", "items", "details", "info", "members", "matches")
+    skip_extra = _API_META_KEYS | {"query"}
     for lk in list_keys:
         if lk in data and isinstance(data[lk], list) and data[lk]:
-            extra = {k: v for k, v in data.items() if k != lk and v not in (None, "", [], {}) and str(k).lower() not in ("status", "success", "count", "total", "message")}
+            extra = {k: v for k, v in data.items() if k != lk and v not in (None, "", [], {}) and str(k).lower() not in skip_extra}
             return data[lk], extra
     for lk in ("data", "result", "results"):
-        if lk in data and isinstance(data[lk], dict) and len(data) <= 3:
-            extra = {k: v for k, v in data.items() if k != lk and v not in (None, "", [], {}) and str(k).lower() not in ("status", "success", "count", "total", "message")}
-            # Check nested list inside data
-            inner = data[lk]
-            for ilk in list_keys:
-                if ilk in inner and isinstance(inner[ilk], list) and inner[ilk]:
-                    iextra = {k: v for k, v in inner.items() if k != ilk and v not in (None, "", [], {}) and str(k).lower() not in ("status", "success", "count", "total", "message")}
-                    merged_extra = {**extra, **iextra}
-                    return inner[ilk], merged_extra
-            return [inner], extra
+        if lk in data and isinstance(data[lk], dict):
+            non_meta = [k for k in data.keys() if k != lk and data[k] not in (None, "", [], {}) and str(k).lower() not in skip_extra]
+            if len(data) <= 3 or not non_meta:
+                extra = {k: v for k, v in data.items() if k != lk and v not in (None, "", [], {}) and str(k).lower() not in skip_extra}
+                # Check nested list inside data
+                inner = data[lk]
+                for ilk in list_keys:
+                    if ilk in inner and isinstance(inner[ilk], list) and inner[ilk]:
+                        iextra = {k: v for k, v in inner.items() if k != ilk and v not in (None, "", [], {}) and str(k).lower() not in skip_extra}
+                        merged_extra = {**extra, **iextra}
+                        return inner[ilk], merged_extra
+                return [inner], extra
     return None, data
 
 def format_data_card_html(data, title, query, emoji="🔍", credit_used=False, credits_left=None, add_words=None):
@@ -2383,17 +2448,13 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
             if isinstance(d, dict):
-                if (d.get("error") or d.get("status") in (False, "error", "fail", "failed")) and not d.get("data"):
-                    err_msg = str(d.get("error") or d.get("message") or "PAN not found.")
-                    if isinstance(d.get("raw_response"), str):
-                        try:
-                            sub = json.loads(d["raw_response"])
-                            err_msg = sub.get("data", {}).get("errors", [{}])[0].get("message", err_msg)
-                        except: pass
+                if _is_error_response(d):
+                    err_msg = _extract_error_msg(d, "PAN not found.")
                     await safe_edit_html(loading, f"⚠️ <b>PAN Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(err_msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
-                if "data" in d and isinstance(d["data"], dict):
-                    d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2440,7 +2501,14 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if isinstance(d, dict):
+                if _is_error_response(d):
+                    await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(_extract_error_msg(d, 'No data found.'))}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2459,7 +2527,7 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 return
             if isinstance(d, dict):
                 if (d.get("error") or d.get("success") is False or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("data") or d.get("result") or d.get("results") or d.get("name")):
-                    err_msg = str(d.get("error") or d.get("message") or "No details found.")
+                    err_msg = _extract_error_msg(d, "No details found.")
                     await safe_edit_html(loading, f"⚠️ <b>Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(err_msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
@@ -2480,7 +2548,14 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if isinstance(d, dict):
+                if _is_error_response(d):
+                    await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(_extract_error_msg(d, 'No data found.'))}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2497,7 +2572,14 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if isinstance(d, dict):
+                if _is_error_response(d):
+                    await safe_edit_html(loading, f"⚠️ <b>No family data found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(_extract_error_msg(d, 'No data found.'))}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No family data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2533,8 +2615,8 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 if isinstance(verif, dict) and verif.get("validVpa") is False:
                     await safe_edit_html(loading, f"⚠️ <b>UPI Not Found / Invalid</b> for <code>{html.escape(display_query)}</code>\n\n<i>No credit was deducted.</i>")
                     return
-                if (d.get("error") or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("verification") or d.get("data") or d.get("result") or d.get("results")):
-                    err_msg = str(d.get("error") or d.get("message") or "UPI lookup failed.")
+                if (d.get("error") or d.get("success") is False or d.get("status") in (False, "error", "fail", "failed")) and not (d.get("verification") or d.get("data") or d.get("result") or d.get("results")):
+                    err_msg = _extract_error_msg(d, "UPI lookup failed.")
                     await safe_edit_html(loading, f"⚠️ <b>UPI Not Found</b> for <code>{html.escape(display_query)}</code>\n<i>{html.escape(err_msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
@@ -2558,7 +2640,14 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if isinstance(d, dict):
+                if _is_error_response(d):
+                    await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(_extract_error_msg(d, 'No data found.'))}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2570,15 +2659,24 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if not c:
                 await safe_edit_html(loading, "❌ <b>Send a valid IP or domain.</b>")
                 return
-            r = await async_fetch(f"{get_api_url('ip')}{quote(c, safe='.:-')}?fields=status,message,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query", timeout=20)
+            ip_api_tmpl = get_api_url('ip')
+            if "ip-api.com" in ip_api_tmpl.lower():
+                ip_url = f"{ip_api_tmpl}{quote(c, safe='.:-')}?fields=status,message,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query"
+            else:
+                ip_url = build_api_url(ip_api_tmpl, c)
+            r = await async_fetch(ip_url, timeout=20)
             d, err = _safe_parse_json(r)
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
             if isinstance(d, dict):
-                if d.get("status") == "fail":
-                    await safe_edit_html(loading, f"⚠️ <b>Invalid IP / Domain</b>: <code>{html.escape(c)}</code>\n<i>{html.escape(str(d.get('message', 'Lookup failed')))}</i>\n\n<i>No credit was deducted.</i>")
+                if _is_error_response(d) or d.get("status") == "fail":
+                    msg = _extract_error_msg(d, "Lookup failed")
+                    await safe_edit_html(loading, f"⚠️ <b>Invalid IP / Domain</b>: <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2596,12 +2694,13 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
             if isinstance(d, dict):
-                if (d.get("error") or d.get("success") is False or d.get("status") in (False, "error", "fail", "failed")) and not d.get("data"):
-                    msg = str(d.get("error") or d.get("message") or "Profile not found.")
+                if _is_error_response(d):
+                    msg = _extract_error_msg(d, "Profile not found.")
                     await safe_edit_html(loading, f"⚠️ <b>Profile not found</b> for <code>@{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
-                if "data" in d and isinstance(d["data"], dict):
-                    d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
@@ -2621,7 +2720,7 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 return
             if isinstance(d, dict):
                 if d.get("success") is False or d.get("status") in (False, "error", "fail", "failed"):
-                    msg = str(d.get("message") or d.get("error") or "GST not found.")
+                    msg = _extract_error_msg(d, "GST not found.")
                     await safe_edit_html(loading, f"⚠️ <b>GST not found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
@@ -2643,7 +2742,7 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 return
             if isinstance(d, dict):
                 if d.get("success") is False or d.get("status") in (False, "error", "fail", "failed"):
-                    msg = str(d.get("message") or d.get("error") or "No GST records found for this PAN.")
+                    msg = _extract_error_msg(d, "No GST records found for this PAN.")
                     await safe_edit_html(loading, f"⚠️ <b>PAN to GST Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
                 if "data" in d and isinstance(d["data"], dict):
@@ -2665,12 +2764,13 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
             if isinstance(d, dict):
-                if d.get("status") in (False, "error", "fail", "failed") and not d.get("data"):
-                    msg = str(d.get("message", "No bank branch found."))
+                if _is_error_response(d):
+                    msg = _extract_error_msg(d, "No bank branch found.")
                     await safe_edit_html(loading, f"⚠️ <b>IFSC Not Found</b> for <code>{html.escape(c)}</code>\n<i>{html.escape(msg)}</i>\n\n<i>No credit was deducted.</i>")
                     return
-                if "data" in d and isinstance(d["data"], dict):
-                    d["data"] = apply_json_add(clean_response_data(d["data"], lookup_type), lookup_type)
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
                 d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No bank branch found</b> for <code>{html.escape(c)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2723,7 +2823,8 @@ async def perform_lookup(update, context, lookup_type, input_text):
                 if not is_perm:
                     remove_credits(uid, 1)
                     credit_line = f"\n💳 <b>Credit:</b> <code>-1</code>  •  <b>Balance:</b> <code>{get_credits(uid)}</code>"
-                await loading.delete()
+                try: await loading.delete()
+                except Exception: pass
                 cleanup_rc_cache()
                 cache_id = f"{uid}_{int(time.time())}_{c}"
                 with RC_CACHE_LOCK:
@@ -2776,7 +2877,14 @@ async def perform_lookup(update, context, lookup_type, input_text):
             if err:
                 await safe_edit_html(loading, f"⚠️ <b>Lookup Failed</b>\n<i>{html.escape(err)}</i>\n\n<i>No credit was deducted.</i>")
                 return
-            if isinstance(d, dict): d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
+            if isinstance(d, dict):
+                if _is_error_response(d):
+                    await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(display_query)}</code>\n<i>{html.escape(_extract_error_msg(d, 'No data found.'))}</i>\n\n<i>No credit was deducted.</i>")
+                    return
+                for pk in ("data", "result"):
+                    if pk in d and isinstance(d[pk], dict):
+                        d[pk] = apply_json_add(clean_response_data(d[pk], lookup_type), lookup_type)
+                d = apply_json_add(clean_response_data(d, lookup_type), lookup_type)
             elif isinstance(d, list): d = clean_response_data(d, lookup_type)
             if not _has_real_data(d):
                 await safe_edit_html(loading, f"⚠️ <b>No data found</b> for <code>{html.escape(display_query)}</code>\n\n<i>No credit was deducted.</i>")
@@ -2822,7 +2930,8 @@ async def perform_lookup(update, context, lookup_type, input_text):
         cap_parts.append("\n📄 <i>Full report attached below (data exceeds message limit).</i>")
         pb = powered_by_html(prefix="\n")
         if pb: cap_parts.append(pb)
-        await loading.delete()
+        try: await loading.delete()
+        except Exception: pass
         await update.message.reply_document(document=fd, caption="\n".join(cap_parts), parse_mode="HTML")
     else:
         await safe_edit_html(loading, card_html)
@@ -3626,7 +3735,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(f"🗑️ Removed `{name}`.", reply_markup=get_back_keyboard())
     elif data == "admin_replace_api":
         context.user_data["admin_action"] = "replace_api_select"
-        await q.edit_message_text("🔄 Select:", reply_markup=button_selector_keyboard("replapi"))
+        await q.edit_message_text("🔄 Select button whose API you want to replace:", reply_markup=button_selector_keyboard("replapi", include_global=False))
     elif data == "admin_undo_api":
         ov = load_api_overrides()
         if not ov: await q.edit_message_text("📭 None.", reply_markup=get_back_keyboard()); return
@@ -3902,9 +4011,20 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         btn = data.split(":",1)[1]; context.user_data["json_add_target"] = btn; context.user_data["admin_action"] = "json_add_key"
         await q.edit_message_text(f"📝 Key for `{btn}`:", reply_markup=get_back_keyboard())
     elif data.startswith("replapi:"):
-        btn = data.split(":",1)[1]; context.user_data["replace_api_target"] = btn; context.user_data["admin_action"] = "replace_api_value"
+        btn = data.split(":",1)[1]
+        if btn == "__global__":
+            await q.answer("❌ GLOBAL API replace is not supported. Pick a specific button.", show_alert=True)
+            return
+        context.user_data["replace_api_target"] = btn; context.user_data["admin_action"] = "replace_api_value"
         cur = get_api_url(btn)
-        await q.edit_message_text(f"🔄 **Replace `{btn}`**\n\nCurrent: `{cur}`\n\nSend new:", reply_markup=get_back_keyboard())
+        disp = LOOKUP_TO_DISPLAY.get(btn, btn)
+        await q.edit_message_text(
+            f"🔄 <b>Replace API — {html.escape(disp)}</b> (<code>{html.escape(btn)}</code>)\n\n"
+            f"<b>Current:</b>\n<code>{html.escape(cur or 'Not set')}</code>\n\n"
+            f"📝 Send the new API URL (ending with <code>=</code> or using a placeholder like <code>{{query}}</code> / <code>{{}}</code>):",
+            parse_mode="HTML",
+            reply_markup=get_back_keyboard()
+        )
     elif data.startswith("undoapi:"):
         btn = data.split(":",1)[1]
         if undo_api_override(btn): await q.edit_message_text(f"↩️ Restored `{btn}`.", reply_markup=get_back_keyboard())
@@ -4166,9 +4286,21 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not msg.photo: return
     try:
         file_id = msg.photo[-1].file_id
-        pay = load_payment(); pay["qr_image_file_id"] = file_id; save_payment(pay)
+        pay = load_payment()
+        pay["qr_image_file_id"] = file_id
+        pay_name = context.user_data.pop("pay_new_name", None)
+        pay_value = context.user_data.pop("pay_new_value", "")
+        pay_emoji = context.user_data.pop("pay_new_emoji", "💰")
+        pay_note = context.user_data.pop("pay_new_note", "")
+        if pay_name:
+            pay.setdefault("methods", []).append({"name": pay_name, "value": pay_value, "emoji": pay_emoji, "note": pay_note})
+        pay["enabled"] = True
+        save_payment(pay)
         context.user_data.pop("admin_action", None); invalidate_menu_cache()
-        await msg.reply_photo(photo=file_id, caption="✅ **QR Image Saved!**", reply_markup=get_back_keyboard())
+        if pay_name:
+            await msg.reply_photo(photo=file_id, caption=f"✅ **METHOD & QR SAVED!**\n\n{pay_emoji} **{pay_name}**\n💳 `{pay_value}`", parse_mode="Markdown", reply_markup=get_back_keyboard())
+        else:
+            await msg.reply_photo(photo=file_id, caption="✅ **QR Image Saved!**", parse_mode="Markdown", reply_markup=get_back_keyboard())
     except Exception as e: await msg.reply_text(f"❌ Error: `{e}`", parse_mode="Markdown")
 
 # ==================== HANDLE DOCUMENT ====================
@@ -4178,12 +4310,13 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("admin_action") != "add_bomb_api_text": return
     doc = update.message.document
     if not doc: return
-    if not doc.file_name.lower().endswith((".txt", ".csv", ".json", ".log")):
+    doc_name = (doc.file_name or "").lower()
+    if not doc_name.endswith((".txt", ".csv", ".json", ".log")):
         await update.message.reply_text("❌ Send only `.txt/.csv/.json`", parse_mode="Markdown"); return
     try:
         file = await context.bot.get_file(doc.file_id)
         content = await file.download_as_bytearray(); text = content.decode("utf-8", errors="ignore")
-        if doc.file_name.lower().endswith(".json"):
+        if doc_name.endswith(".json"):
             try:
                 parsed = json.loads(text)
                 if isinstance(parsed, list):
@@ -4423,13 +4556,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("admin_action", None); result = add_bomb_apis_from_text(text)
             await reply_message(update, context, f"✅ Added: `{result['added']}` | ⏭️ Skipped: `{result['skipped']}` | ❌ Invalid: `{result['invalid']}`"); return
         elif a == "broadcast":
-            context.user_data.pop("admin_action"); data = load_data(); cnt = 0
+            context.user_data.pop("admin_action", None); data = load_data(); cnt = 0
             for u in data:
                 try: await context.bot.send_message(chat_id=int(u), text=f"📢 {text}"); cnt += 1
                 except: pass
             await reply_message(update, context, f"✅ Sent `{cnt}`."); return
         elif a == "find_user":
-            context.user_data.pop("admin_action"); uname = text.lstrip("@").lower(); users = load_all_users(); found = []
+            context.user_data.pop("admin_action", None); uname = text.lstrip("@").lower(); users = load_all_users(); found = []
             for us, info in users.items():
                 if info.get("username","").lower() == uname: found.append((us, info))
             if not found: await reply_message(update, context, "❌ No user."); return
@@ -4446,7 +4579,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 except: pass
             await reply_message(update, context, f"✅ **Bulk Approved** `{len(lst)}`"); return
         elif a == "unapprove_user":
-            context.user_data.pop("admin_action"); ids = re.findall(r'\d+', text)
+            context.user_data.pop("admin_action", None); ids = re.findall(r'\d+', text)
             for tid in ids: remove_approval(int(tid))
             await reply_message(update, context, f"❌ Unapproved `{len(ids)}`."); return
         elif a == "block_id":
@@ -4475,12 +4608,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             notes.setdefault(str(t), []).append(f"[{now_ist().strftime('%Y-%m-%d %H:%M')} IST] {text}")
             save_user_notes(notes); await reply_message(update, context, "📝 Added."); return
         elif a == "set_welcome":
-            context.user_data.pop("admin_action"); w = load_welcome()
+            context.user_data.pop("admin_action", None); w = load_welcome()
             if text.lower() == "off": w["enabled"] = False; save_welcome(w); await reply_message(update, context, "👋 Disabled."); return
             w["message"] = text; w["enabled"] = True; save_welcome(w)
             await reply_message(update, context, f"👋 Set:\n\n`{text}`"); return
         elif a == "unblock":
-            context.user_data.pop("admin_action"); ids = re.findall(r'\d+', text)
+            context.user_data.pop("admin_action", None); ids = re.findall(r'\d+', text)
             b = load_blocked(); br = load_ban_reason()
             for tid in ids: b.discard(int(tid)); br.pop(str(int(tid)), None)
             save_blocked(b); save_ban_reason(br)
@@ -4564,7 +4697,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await reply_message(update, context, "❌ Invalid amount. Action cancelled.")
             return
         elif a == "user_details" and text.isdigit():
-            context.user_data.pop("admin_action"); t = int(text)
+            context.user_data.pop("admin_action", None); t = int(text)
             ud2 = get_user_data(t); au = load_all_users().get(str(t), {}); a_info = load_approvals().get(str(t), {})
             s = "✅ Approved" if is_user_approved(t) else ("🚫 Blocked" if t in load_blocked() else "⏳ Pending")
             if t in ADMIN_IDS or t in load_extra_admins(): s = "👑 Admin"
@@ -4582,7 +4715,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ea = load_extra_admins(); ea.add(t); save_extra_admins(ea); perms = load_admin_perms(); perms[str(t)] = perm2; save_admin_perms(perms)
             await reply_message(update, context, f"👑 `{t}` promoted!"); return
         elif a == "demote_admin" and text.isdigit():
-            context.user_data.pop("admin_action"); t = int(text)
+            context.user_data.pop("admin_action", None); t = int(text)
             if t in ADMIN_IDS: await reply_message(update, context, "⚠️ Cannot demote."); return
             ea = load_extra_admins(); ea.discard(t); save_extra_admins(ea)
             await reply_message(update, context, f"🚫 `{t}` demoted."); return
@@ -4620,9 +4753,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             cb[nm] = entry; save_custom_buttons(cb); invalidate_menu_cache()
             await reply_message(update, context, f"✅ Created `{nm}`", reply_markup=get_keyboard(uid)); return
         elif a == "replace_api_value":
-            target = context.user_data.pop("replace_api_target", None); context.user_data.pop("admin_action", None)
-            if not target: return
-            set_api_override(target, text.strip()); await reply_message(update, context, f"✅ Replaced `{target}`."); return
+            target = context.user_data.get("replace_api_target")
+            if not target:
+                context.user_data.pop("admin_action", None)
+                return
+            new_url = text.strip()
+            if not new_url.startswith(("http://", "https://")):
+                await reply_message(update, context, "❌ **Invalid URL.** Must start with `http://` or `https://`.\n\nSend again (or `/cancel`):")
+                return
+            context.user_data.pop("replace_api_target", None); context.user_data.pop("admin_action", None)
+            set_api_override(target, new_url)
+            preview = build_api_url(new_url, "SAMPLE")
+            disp = LOOKUP_TO_DISPLAY.get(target, target)
+            warn = ""
+            if "SAMPLE" not in preview:
+                warn = "\n\n⚠️ <b>Warning:</b> Input value was NOT inserted into this URL! End it with <code>=</code> or add a placeholder like <code>{q}</code> / <code>{}</code>."
+            await safe_reply_html(
+                update,
+                f"✅ <b>API Replaced!</b>\n"
+                f"🔧 <b>Button:</b> {html.escape(disp)} (<code>{html.escape(target)}</code>)\n"
+                f"🔗 <b>Template:</b> <code>{html.escape(new_url)}</code>\n"
+                f"🧪 <b>Preview:</b> <code>{html.escape(preview)}</code>"
+                f"{warn}"
+            )
+            return
         elif a == "set_prompt_value":
             target = context.user_data.pop("set_prompt_target", None); context.user_data.pop("admin_action", None)
             if not target: return
@@ -4649,7 +4803,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await reply_message(update, context, f"🙈 **Hidden for {disp} (`{target}`):**\n{added_str}")
             return
         elif a == "set_global_addword":
-            context.user_data.pop("admin_action"); set_add_word("__global__", text); await reply_message(update, context, f"📝 Global:\n\n`{text}`"); return
+            context.user_data.pop("admin_action", None); set_add_word("__global__", text); await reply_message(update, context, f"📝 Global:\n\n`{text}`"); return
         elif a == "set_button_addword":
             target = context.user_data.pop("addword_target", None); context.user_data.pop("admin_action", None)
             if not target: return
@@ -4825,10 +4979,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         elif a == "grant_dm" and text.isdigit():
-            context.user_data.pop("admin_action"); d = load_dm_perm(); d.add(int(text)); save_dm_perm(d)
+            context.user_data.pop("admin_action", None); d = load_dm_perm(); d.add(int(text)); save_dm_perm(d)
             await reply_message(update, context, f"🔓 DM granted."); return
         elif a == "revoke_dm" and text.isdigit():
-            context.user_data.pop("admin_action"); d = load_dm_perm(); d.discard(int(text)); save_dm_perm(d)
+            context.user_data.pop("admin_action", None); d = load_dm_perm(); d.discard(int(text)); save_dm_perm(d)
             await reply_message(update, context, f"🔒 DM revoked."); return
 
     if util_btn == "stop_bomb":
@@ -4839,7 +4993,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if context.user_data.get("bomb_mode"):
-        context.user_data.pop("bomb_mode")
+        if not context.user_data.pop("bomb_mode", None): return
         phone = ''.join(filter(str.isdigit, text))
         if len(phone) < 10: await reply_message(update, context, "❌ 10-digit required."); return
         if uid in active_bombs: await reply_message(update, context, "⏳ Already bombing."); return
@@ -4855,7 +5009,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if context.user_data.get("lookup_type"):
-        lt = context.user_data.pop("lookup_type")
+        lt = context.user_data.pop("lookup_type", None)
+        if not lt: return
         await perform_lookup(update, context, lt, text); return
 
     matched_lt = resolve_lookup_button(text)
@@ -5006,6 +5161,7 @@ async def post_init(application: Application):
     await application.bot.set_my_commands([
         BotCommand("start", "Launch bot & refresh menu"),
         BotCommand("menu", "Refresh keyboard buttons"),
+        BotCommand("cancel", "Cancel current action"),
         BotCommand("addcredits", "Admin: Add credits"),
         BotCommand("removecredits", "Admin: Remove credits"),
     ])
@@ -5019,6 +5175,11 @@ async def post_init(application: Application):
         f"menu_buttons={len(flat_btns)}, aadhar_to_pan={'🔄 Aadhar To Pan' in flat_btns}, "
         f"force_joins={len(load_force_joins())}, hidden={hidden_btns})"
     )
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    clear_user_pending_actions(context)
+    await reply_message(update, context, "🚫 **Action cancelled.**", reply_markup=get_keyboard(uid), include_user_tag=False)
 
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user; uid = user.id
@@ -5107,6 +5268,7 @@ def main():
     application = (Application.builder().token(BOT_TOKEN).post_init(post_init).post_shutdown(post_shutdown).concurrent_updates(True).build())
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("menu", menu_command))
+    application.add_handler(CommandHandler("cancel", cancel_command))
     application.add_handler(CommandHandler("fjdebug", fjdebug_command))
     application.add_handler(CommandHandler("addcredits", addcredits_command))
     application.add_handler(CommandHandler("removecredits", removecredits_command))
